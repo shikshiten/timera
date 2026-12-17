@@ -48,6 +48,8 @@ jobs:
             --min-id "${{ github.event.inputs.min_id }}" \
             --max-id "${{ github.event.inputs.max_id }}" \
             --download-dir "./quant_downloads" \
+            --no-archive \
+            --no-catbox \
             --no-youtube
 
       - name: Upload Report & Logs Artifact
