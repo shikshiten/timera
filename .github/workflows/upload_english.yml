@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q -r requirements_kaggle.txt "yt-dlp[default]"
+          pip install -q -r requirements_kaggle.txt "yt-dlp[default]" pytubefix
 
       - name: Restore .env from GitHub Secret
         env:

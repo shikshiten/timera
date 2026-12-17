@@ -43,6 +43,54 @@ def _safe_filename(index: int, title: str) -> str:
     return f"{index:03d} - {cleaned}.mp4"
 
 
+def _download_with_pytubefix(url: str, dest_path: Path, logger: logging.Logger) -> Path:
+    from pytubefix import YouTube
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest_path.with_suffix(".part.mp4")
+    v_tmp = dest_path.with_suffix(".v.mp4")
+    a_tmp = dest_path.with_suffix(".a.m4a")
+    for p in (part_path, v_tmp, a_tmp):
+        p.unlink(missing_ok=True)
+
+    last_err = "pytubefix failed"
+    for client_name in ("ANDROID", "IOS"):
+        try:
+            yt = YouTube(url, client=client_name)
+            v_stream = yt.streams.filter(adaptive=True, file_extension="mp4", only_video=True).order_by("resolution").desc().first()
+            a_stream = yt.streams.filter(only_audio=True, file_extension="mp4").order_by("abr").desc().first()
+            if v_stream and a_stream:
+                v_stream.download(output_path=str(dest_path.parent), filename=v_tmp.name)
+                a_stream.download(output_path=str(dest_path.parent), filename=a_tmp.name)
+                ff = subprocess.run(
+                    ["ffmpeg", "-y", "-loglevel", "error", "-i", str(v_tmp), "-i", str(a_tmp), "-c", "copy", "-movflags", "+faststart", str(part_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                )
+                v_tmp.unlink(missing_ok=True)
+                a_tmp.unlink(missing_ok=True)
+                if ff.returncode == 0 and part_path.exists() and part_path.stat().st_size > 0:
+                    part_path.replace(dest_path)
+                    return dest_path
+                last_err = (ff.stderr or "ffmpeg merge failed").strip()
+            else:
+                prog_stream = yt.streams.filter(progressive=True, file_extension="mp4").order_by("resolution").desc().first()
+                if prog_stream:
+                    prog_stream.download(output_path=str(dest_path.parent), filename=part_path.name)
+                    if part_path.exists() and part_path.stat().st_size > 0:
+                        part_path.replace(dest_path)
+                        return dest_path
+        except Exception as exc:
+            last_err = str(exc) or exc.__class__.__name__
+            logger.warning("pytubefix (%s) failed for %s: %s", client_name, dest_path.name, last_err[:150])
+        finally:
+            for p in (part_path, v_tmp, a_tmp):
+                p.unlink(missing_ok=True)
+
+    raise RuntimeError(last_err[-300:])
+
+
 def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> Path:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     for leftover in dest_path.parent.glob(f"{dest_path.stem}.part*"):
@@ -304,7 +352,15 @@ async def run_english_spl26(args: argparse.Namespace) -> int:
         logger.info("[%d/%d] Downloading #%s: %s", pos, len(pending_items), it["index"], lec.filename)
         try:
             if not lec.path.exists() or lec.path.stat().st_size == 0:
-                await asyncio.to_thread(_download_with_ytdlp, str(it["url"]), lec.path, logger)
+                src_url = str(it["url"])
+                if "youtu" in src_url.lower():
+                    try:
+                        await asyncio.to_thread(_download_with_pytubefix, src_url, lec.path, logger)
+                    except Exception as ptf_exc:
+                        logger.warning("pytubefix fallback to yt-dlp for %s: %s", lec.filename, str(ptf_exc)[:150])
+                        await asyncio.to_thread(_download_with_ytdlp, src_url, lec.path, logger)
+                else:
+                    await asyncio.to_thread(_download_with_ytdlp, src_url, lec.path, logger)
             lec = LocalLecture(
                 path=lec.path,
                 rel_key=lec.rel_key,
