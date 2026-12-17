@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -55,7 +56,7 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
 
     attempts = [
         [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--no-warnings",
             "--no-playlist",
             "--no-mtime",
@@ -69,7 +70,7 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
             url,
         ],
         [
-            "yt-dlp",
+            sys.executable, "-m", "yt_dlp",
             "--no-warnings",
             "--no-playlist",
             "--no-mtime",
