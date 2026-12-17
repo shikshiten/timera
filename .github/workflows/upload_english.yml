@@ -25,11 +25,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Deno for yt-dlp YouTube JS solver
+        uses: denoland/setup-deno@v2
+
       - name: Install ffmpeg and Python dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q -r requirements_kaggle.txt yt-dlp
+          pip install -q -r requirements_kaggle.txt "yt-dlp[default]"
 
       - name: Restore .env from GitHub Secret
         env:

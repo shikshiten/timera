@@ -52,7 +52,11 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
     cookies_file = BASE_DIR / "yt_cookies.txt"
     extra_yt_args: list[str] = []
     if cookies_file.exists():
-        extra_yt_args.extend(["--cookies", str(cookies_file)])
+        extra_yt_args.extend(["--cookies", str(cookies_file), "--remote-components", "ejs:github", "--sleep-requests", "1"])
+        if shutil.which("deno"):
+            extra_yt_args.extend(["--js-runtimes", "deno"])
+        elif shutil.which("node"):
+            extra_yt_args.extend(["--js-runtimes", "node"])
 
     attempts = [
         [
