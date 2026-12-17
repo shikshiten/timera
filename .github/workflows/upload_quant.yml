@@ -31,19 +31,20 @@ jobs:
           sudo apt-get install -y -qq ffmpeg
           pip install -q -r requirements_kaggle.txt
 
-      - name: Restore .env and Telegram session from GitHub Secrets
+      - name: Restore .env from GitHub Secret
         env:
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
-          TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
+          TG_STRING_SESSION: ${{ secrets.TG_STRING_SESSION }}
         run: |
-          if [ -z "$DOTENV_B64" ] || [ -z "$TG_SESSION_B64" ]; then
-            echo "ERROR: DOTENV_B64 or TG_SESSION_B64 secret is missing!"
+          if [ -z "$DOTENV_B64" ] || [ -z "$TG_STRING_SESSION" ]; then
+            echo "ERROR: DOTENV_B64 or TG_STRING_SESSION secret is missing!"
             exit 1
           fi
           echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
-          echo "$TG_SESSION_B64" | tr -d '\r\n ' | base64 -d > tg_uploader.session
 
       - name: Run Quant Pipeline
+        env:
+          TG_STRING_SESSION: ${{ secrets.TG_STRING_SESSION }}
         run: |
           python -u tg_quant_pipeline.py \
             --channel-id -1004311147240 \

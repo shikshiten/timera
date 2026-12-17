@@ -16,6 +16,7 @@ from typing import Optional
 import aiohttp
 from dotenv import load_dotenv
 from telethon import TelegramClient
+from telethon.sessions import StringSession
 
 try:
     from FastTelethonhelper import download_file as fast_download_file
@@ -134,13 +135,17 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
 
     tg_api_id_str = os.getenv("TG_API_ID", "").strip()
     tg_api_hash = os.getenv("TG_API_HASH", "").strip()
+    tg_string_session = os.getenv("TG_STRING_SESSION", "").strip()
     tg_session_name = os.getenv("TG_SESSION_FILE", "tg_uploader.session").strip()
     tg_session_path = Path(tg_session_name) if Path(tg_session_name).is_absolute() else (BASE_DIR / tg_session_name)
-    if not (tg_api_id_str.isdigit() and tg_api_hash and tg_session_path.exists()):
-        logger.error("Missing Telegram read credentials (check TG_API_ID, TG_API_HASH, tg_uploader.session).")
+    if not (tg_api_id_str.isdigit() and tg_api_hash and (tg_string_session or tg_session_path.exists())):
+        logger.error("Missing Telegram read credentials (check TG_API_ID, TG_API_HASH, TG_STRING_SESSION or tg_uploader.session).")
         return 1
 
-    tg_reader = TelegramClient(str(tg_session_path.with_suffix("")), int(tg_api_id_str), tg_api_hash)
+    if tg_string_session:
+        tg_reader = TelegramClient(StringSession(tg_string_session), int(tg_api_id_str), tg_api_hash)
+    else:
+        tg_reader = TelegramClient(str(tg_session_path.with_suffix("")), int(tg_api_id_str), tg_api_hash)
     await tg_reader.connect()
     if not await tg_reader.is_user_authorized():
         logger.error("Telegram session is not authorized.")
