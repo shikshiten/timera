@@ -1,0 +1,22 @@
+# Secrets & credentials (NEVER commit to public repo)
+.env
+.env.*
+*.session
+*.session-journal
+client_secret*.json
+yt_token.json
+
+# Runtime state, reports, logs & downloads
+logs/
+*_downloads/
+downloads/
+upload_state*.json
+UPLOAD_REPORT_*.md
+.archive_browser_profile/
+
+# Bundles & caches
+*.zip
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
