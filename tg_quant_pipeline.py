@@ -275,27 +275,30 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
         try:
             async with aiohttp.ClientSession() as v_sess:
                 v_fld = await vidara_client.get_or_create_folder(v_sess, "Quant")
-                page_no = 1
-                while True:
-                    v_params: dict[str, object] = {"api_key": vidara_client.api_key, "page": page_no, "limit": 200}
-                    if v_fld:
-                        v_params["fld_id"] = v_fld
-                    async with v_sess.get(f"{vidara_client.API_BASE}/video/list", params=v_params, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                        if resp.status != 200:
-                            break
-                        data = json.loads(await resp.text())
-                        res = data.get("result") or {}
-                        videos = res.get("videos") or []
-                        for v in videos:
-                            title_s = str(v.get("title") or "")
-                            fcode = str(v.get("filecode") or "").strip()
-                            url_s = str(v.get("link") or (f"https://vidara.so/e/{fcode}" if fcode else "")).strip()
-                            m_id = re.match(r"^\s*(\d{3,5})\b", title_s)
-                            if m_id and url_s:
-                                vidara_remote_by_msgid[int(m_id.group(1))] = url_s
-                        if page_no >= int(res.get("total_pages") or 1) or not videos:
-                            break
-                        page_no += 1
+                for scan_fld in ([v_fld, None] if v_fld else [None]):
+                    page_no = 1
+                    while True:
+                        v_params: dict[str, object] = {"api_key": vidara_client.api_key, "page": page_no, "limit": 200}
+                        if scan_fld:
+                            v_params["fld_id"] = scan_fld
+                        async with v_sess.get(f"{vidara_client.API_BASE}/video/list", params=v_params, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                            if resp.status != 200:
+                                break
+                            data = json.loads(await resp.text())
+                            res = data.get("result") or {}
+                            videos = res.get("videos") or []
+                            for v in videos:
+                                title_s = str(v.get("title") or "")
+                                fcode = str(v.get("filecode") or "").strip()
+                                url_s = str(v.get("link") or (f"https://vidara.so/e/{fcode}" if fcode else "")).strip()
+                                m_id = re.match(r"^\s*(\d{3,5})\b", title_s)
+                                if m_id and url_s:
+                                    mid_val = int(m_id.group(1))
+                                    if args.min_id <= mid_val <= args.max_id:
+                                        vidara_remote_by_msgid.setdefault(mid_val, url_s)
+                            if page_no >= int(res.get("total_pages") or 1) or not videos:
+                                break
+                            page_no += 1
             if vidara_remote_by_msgid:
                 logger.info("Synced %d already-uploaded video(s) from Vidara 'Quant' folder.", len(vidara_remote_by_msgid))
         except Exception as sync_exc:

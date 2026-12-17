@@ -163,20 +163,20 @@ class VidaraClient:
 
                     if url and filecode:
                         if fld_id:
-                            for mv_try in range(3):
+                            for mv_try in range(4):
                                 try:
-                                    if mv_try > 0:
-                                        await asyncio.sleep(1.5 * mv_try)
+                                    await asyncio.sleep(2.0 * (mv_try + 1))
                                     async with active_session.get(
                                         f"{self.API_BASE}/video/move",
                                         params={"api_key": self.api_key, "filecode": filecode, "fld_id": fld_id},
                                         timeout=aiohttp.ClientTimeout(total=20),
                                     ) as mv_resp:
                                         mv_txt = await mv_resp.text()
-                                        if mv_resp.status == 200 and '"status":200' in mv_txt.replace(" ", ""):
+                                        mv_data = json.loads(mv_txt) if mv_txt else {}
+                                        if mv_resp.status == 200 and int(mv_data.get("status") or 0) == 200:
                                             break
                                 except Exception as mv_exc:
-                                    if mv_try == 2:
+                                    if mv_try == 3:
                                         self.logger.warning("Vidara /video/move failed for %s: %s", filecode, mv_exc)
                         if progress_cb:
                             progress_cb(file_size, file_size)
