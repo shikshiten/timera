@@ -6,7 +6,7 @@ on:
       min_id:
         description: "Start Telegram message ID"
         required: false
-        default: "1155"
+        default: "2016"
       max_id:
         description: "End Telegram message ID"
         required: false
@@ -50,7 +50,8 @@ jobs:
             --download-dir "./quant_downloads" \
             --no-archive \
             --no-catbox \
-            --no-youtube
+            --no-youtube \
+            --skip-existing-byse
 
       - name: Upload Report & Logs Artifact
         if: always()
