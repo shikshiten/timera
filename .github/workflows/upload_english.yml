@@ -36,9 +36,10 @@ jobs:
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
         run: |
           if [ -z "$DOTENV_B64" ]; then
-            echo "ERROR: DOTENV_B64 secret is missing!"
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
             exit 1
           fi
+          echo "Secret OK (DOTENV_B64 len=${#DOTENV_B64})"
           echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
 
       - name: Run English SPL-26 Pipeline

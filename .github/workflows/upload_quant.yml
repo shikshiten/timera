@@ -36,10 +36,15 @@ jobs:
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
           TG_STRING_SESSION: ${{ secrets.TG_STRING_SESSION }}
         run: |
-          if [ -z "$DOTENV_B64" ] || [ -z "$TG_STRING_SESSION" ]; then
-            echo "ERROR: DOTENV_B64 or TG_STRING_SESSION secret is missing!"
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
             exit 1
           fi
+          if [ -z "$TG_STRING_SESSION" ]; then
+            echo "ERROR: TG_STRING_SESSION secret is missing or empty!"
+            exit 1
+          fi
+          echo "Secrets OK (DOTENV_B64 len=${#DOTENV_B64}, TG_STRING_SESSION len=${#TG_STRING_SESSION})"
           echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
 
       - name: Run Quant Pipeline
