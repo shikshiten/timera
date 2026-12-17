@@ -48,12 +48,18 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
         leftover.unlink(missing_ok=True)
     part_path = dest_path.with_suffix(".part.mp4")
 
+    cookies_file = BASE_DIR / "yt_cookies.txt"
+    extra_yt_args: list[str] = []
+    if cookies_file.exists():
+        extra_yt_args.extend(["--cookies", str(cookies_file)])
+
     attempts = [
         [
             "yt-dlp",
             "--no-warnings",
             "--no-playlist",
             "--no-mtime",
+            *extra_yt_args,
             "-N", "8",
             "-f", "bv*+ba/b",
             "--merge-output-format", "mp4",
@@ -67,6 +73,7 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
             "--no-warnings",
             "--no-playlist",
             "--no-mtime",
+            *extra_yt_args,
             "-N", "8",
             "-f", "b",
             "--retries", "5",

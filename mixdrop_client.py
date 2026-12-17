@@ -106,7 +106,8 @@ class MixDropClient:
                     form.add_field("key", self.api_key)
                     if fld_id:
                         form.add_field("folder", fld_id)
-                    form.add_field("file", fp, filename=file_path.name, content_type="video/mp4")
+                    safe_upload_name = file_path.name.replace(";", "_").replace('"', "_")
+                    form.add_field("file", fp, filename=safe_upload_name, content_type="video/mp4")
 
                     stop_poll = asyncio.Event()
 

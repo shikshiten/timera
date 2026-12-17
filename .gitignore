@@ -5,6 +5,7 @@
 *.session-journal
 client_secret*.json
 yt_token.json
+*cookies*.txt
 
 # Runtime state, reports, logs & downloads
 logs/
