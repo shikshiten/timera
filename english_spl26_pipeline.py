@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -60,8 +61,11 @@ def _download_with_pytubefix(url: str, dest_path: Path, logger: logging.Logger) 
             v_stream = yt.streams.filter(adaptive=True, file_extension="mp4", only_video=True).order_by("resolution").desc().first()
             a_stream = yt.streams.filter(only_audio=True, file_extension="mp4").order_by("abr").desc().first()
             if v_stream and a_stream:
-                v_stream.download(output_path=str(dest_path.parent), filename=v_tmp.name)
-                a_stream.download(output_path=str(dest_path.parent), filename=a_tmp.name)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fv = pool.submit(v_stream.download, output_path=str(dest_path.parent), filename=v_tmp.name)
+                    fa = pool.submit(a_stream.download, output_path=str(dest_path.parent), filename=a_tmp.name)
+                    fv.result()
+                    fa.result()
                 ff = subprocess.run(
                     ["ffmpeg", "-y", "-loglevel", "error", "-i", str(v_tmp), "-i", str(a_tmp), "-c", "copy", "-movflags", "+faststart", str(part_path)],
                     capture_output=True,
@@ -113,7 +117,7 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
             "--no-playlist",
             "--no-mtime",
             *extra_yt_args,
-            "-N", "8",
+            "-N", "16",
             "-f", "bv*+ba/b",
             "--merge-output-format", "mp4",
             "--retries", "5",
@@ -127,7 +131,7 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
             "--no-playlist",
             "--no-mtime",
             *extra_yt_args,
-            "-N", "8",
+            "-N", "16",
             "-f", "b",
             "--retries", "5",
             "--fragment-retries", "8",
@@ -348,7 +352,10 @@ async def run_english_spl26(args: argparse.Namespace) -> int:
     )
     write_markdown_report(report_path, state, all_lectures)
 
-    for pos, (it, lec) in enumerate(pending_items, 1):
+    prefetch_count = max(1, int(getattr(args, "prefetch", 2) or 1))
+    ready_q: asyncio.Queue[Optional[tuple[dict, LocalLecture]]] = asyncio.Queue(maxsize=prefetch_count)
+
+    async def _download_one(pos: int, it: dict, lec: LocalLecture) -> Optional[tuple[dict, LocalLecture]]:
         logger.info("[%d/%d] Downloading #%s: %s", pos, len(pending_items), it["index"], lec.filename)
         try:
             if not lec.path.exists() or lec.path.stat().st_size == 0:
@@ -361,7 +368,7 @@ async def run_english_spl26(args: argparse.Namespace) -> int:
                         await asyncio.to_thread(_download_with_ytdlp, src_url, lec.path, logger)
                 else:
                     await asyncio.to_thread(_download_with_ytdlp, src_url, lec.path, logger)
-            lec = LocalLecture(
+            done_lec = LocalLecture(
                 path=lec.path,
                 rel_key=lec.rel_key,
                 subject=lec.subject,
@@ -370,43 +377,64 @@ async def run_english_spl26(args: argparse.Namespace) -> int:
                 size=lec.path.stat().st_size,
                 media_type="video",
             )
-            logger.info("Downloaded %s (%s) -> uploading to Byse.sx...", lec.filename, format_bytes(lec.size))
+            logger.info("Downloaded %s (%s) -> queued for upload...", done_lec.filename, format_bytes(done_lec.size))
+            return (it, done_lec)
         except Exception as dl_exc:
             logger.error("Download failed for #%s (%s): %s — skipping.", it["index"], lec.filename, dl_exc)
-            continue
+            return None
 
-        ok, failed = await upload_batch(
-            client=dummy_abyss,
-            pending=[lec],
-            state=state,
-            state_path=state_path,
-            report_path=report_path,
-            all_lectures=all_lectures,
-            root_folder_name=DEFAULT_FOLDER_NAME,
-            concurrency=1,
-            logger=logger,
-            auto_delete=(not args.keep_local),
-            abyss_enabled=False,
-            archive_client=None,
-            catbox_client=None,
-            catbox_video_split=False,
-            telegram_client=None,
-            byse_client=byse_client,
-            mixdrop_client=mixdrop_client,
-            vidara_client=vidara_client,
-            vidmoly_client=vidmoly_client,
-            youtube_client=None,
-            dailymotion_client=None,
-        )
-        logger.info("Item #%s finished (ok=%d, failed=%d).", it["index"], ok, failed)
-        if not args.keep_local and lec.path.exists():
-            try:
-                free_gb = shutil.disk_usage(download_root).free / (1024 ** 3)
-                if free_gb < 4.0:
-                    lec.path.unlink(missing_ok=True)
-                    logger.warning("Low disk (%.2f GB free) — removed local file %s.", free_gb, lec.filename)
-            except OSError:
-                pass
+    async def _producer() -> None:
+        try:
+            for pos, (it, lec) in enumerate(pending_items, 1):
+                res = await _download_one(pos, it, lec)
+                if res is not None:
+                    await ready_q.put(res)
+        finally:
+            await ready_q.put(None)
+
+    producer_task = asyncio.create_task(_producer())
+    try:
+        while True:
+            item = await ready_q.get()
+            if item is None:
+                break
+            it, lec = item
+            ok, failed = await upload_batch(
+                client=dummy_abyss,
+                pending=[lec],
+                state=state,
+                state_path=state_path,
+                report_path=report_path,
+                all_lectures=all_lectures,
+                root_folder_name=DEFAULT_FOLDER_NAME,
+                concurrency=1,
+                logger=logger,
+                auto_delete=(not args.keep_local),
+                abyss_enabled=False,
+                archive_client=None,
+                catbox_client=None,
+                catbox_video_split=False,
+                telegram_client=None,
+                byse_client=byse_client,
+                mixdrop_client=mixdrop_client,
+                vidara_client=vidara_client,
+                vidmoly_client=vidmoly_client,
+                youtube_client=None,
+                dailymotion_client=None,
+            )
+            logger.info("Item #%s finished (ok=%d, failed=%d).", it["index"], ok, failed)
+            if not args.keep_local and lec.path.exists():
+                try:
+                    free_gb = shutil.disk_usage(download_root).free / (1024 ** 3)
+                    if free_gb < 4.0:
+                        lec.path.unlink(missing_ok=True)
+                        logger.warning("Low disk (%.2f GB free) — removed local file %s.", free_gb, lec.filename)
+                except OSError:
+                    pass
+    finally:
+        if not producer_task.done():
+            producer_task.cancel()
+            await asyncio.gather(producer_task, return_exceptions=True)
 
     return 0
 
@@ -417,6 +445,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p.add_argument("--max-index", type=int, default=9999)
     p.add_argument("--hls-only", action="store_true", help="Only process HLS (.m3u8) videos (skip YouTube links).")
     p.add_argument("--download-dir", default=str(BASE_DIR / "english_spl26_downloads"))
+    p.add_argument("--prefetch", type=int, default=2, help="Number of next videos to pre-download while uploading.")
     p.add_argument("--keep-local", action="store_true")
     p.add_argument("--verbose", action="store_true")
     return p.parse_args(argv)
