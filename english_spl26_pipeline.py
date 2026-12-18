@@ -54,7 +54,7 @@ def _download_with_pytubefix(url: str, dest_path: Path, logger: logging.Logger) 
         p.unlink(missing_ok=True)
 
     last_err = "pytubefix failed"
-    for client_name in ("ANDROID", "IOS"):
+    for client_name in ("VISION_OS", "ANDROID_VR", "ANDROID", "IOS"):
         try:
             yt = YouTube(url, client=client_name)
             v_stream = yt.streams.filter(adaptive=True, file_extension="mp4", only_video=True).order_by("resolution").desc().first()
