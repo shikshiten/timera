@@ -12,11 +12,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Optional
 
 import aiohttp
 from dotenv import load_dotenv
+from tqdm import tqdm
 
 from abyss_client import AbyssClient
 from abyss_uploader import (
@@ -56,16 +58,49 @@ def _download_with_pytubefix(url: str, dest_path: Path, logger: logging.Logger) 
 
     last_err = "pytubefix failed"
     for client_name in ("VISION_OS", "ANDROID_VR", "ANDROID", "IOS"):
+        pbar: Optional[tqdm] = None
         try:
             yt = YouTube(url, client=client_name)
             v_stream = yt.streams.filter(adaptive=True, file_extension="mp4", only_video=True).order_by("resolution").desc().first()
             a_stream = yt.streams.filter(only_audio=True, file_extension="mp4").order_by("abr").desc().first()
             if v_stream and a_stream:
+                v_total = int(getattr(v_stream, "filesize", 0) or 0)
+                a_total = int(getattr(a_stream, "filesize", 0) or 0)
+                total_bytes = v_total + a_total
+                pbar = tqdm(
+                    total=total_bytes or None,
+                    unit="B",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                    desc=f"DL {dest_path.name[:28]}",
+                    position=2,
+                    leave=False,
+                    dynamic_ncols=True,
+                )
+                lock = threading.Lock()
+                done_map = {"v": 0, "a": 0}
+
+                def _on_prog(stream: object, _chunk: bytes, bytes_remaining: int) -> None:
+                    with lock:
+                        if stream is v_stream:
+                            cur = max(0, v_total - int(bytes_remaining))
+                            delta = cur - done_map["v"]
+                            done_map["v"] = cur
+                        else:
+                            cur = max(0, a_total - int(bytes_remaining))
+                            delta = cur - done_map["a"]
+                            done_map["a"] = cur
+                        if delta > 0 and pbar is not None:
+                            pbar.update(delta)
+
+                yt.register_on_progress_callback(_on_prog)
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     fv = pool.submit(v_stream.download, output_path=str(dest_path.parent), filename=v_tmp.name)
                     fa = pool.submit(a_stream.download, output_path=str(dest_path.parent), filename=a_tmp.name)
                     fv.result()
                     fa.result()
+                pbar.close()
+                pbar = None
                 ff = subprocess.run(
                     ["ffmpeg", "-y", "-loglevel", "error", "-i", str(v_tmp), "-i", str(a_tmp), "-c", "copy", "-movflags", "+faststart", str(part_path)],
                     capture_output=True,
@@ -81,7 +116,30 @@ def _download_with_pytubefix(url: str, dest_path: Path, logger: logging.Logger) 
             else:
                 prog_stream = yt.streams.filter(progressive=True, file_extension="mp4").order_by("resolution").desc().first()
                 if prog_stream:
+                    p_total = int(getattr(prog_stream, "filesize", 0) or 0)
+                    pbar = tqdm(
+                        total=p_total or None,
+                        unit="B",
+                        unit_scale=True,
+                        unit_divisor=1024,
+                        desc=f"DL {dest_path.name[:28]}",
+                        position=2,
+                        leave=False,
+                        dynamic_ncols=True,
+                    )
+                    done_p = [0]
+
+                    def _on_prog_single(_stream: object, _chunk: bytes, bytes_remaining: int) -> None:
+                        cur = max(0, p_total - int(bytes_remaining))
+                        delta = cur - done_p[0]
+                        done_p[0] = cur
+                        if delta > 0 and pbar is not None:
+                            pbar.update(delta)
+
+                    yt.register_on_progress_callback(_on_prog_single)
                     prog_stream.download(output_path=str(dest_path.parent), filename=part_path.name)
+                    pbar.close()
+                    pbar = None
                     if part_path.exists() and part_path.stat().st_size > 0:
                         part_path.replace(dest_path)
                         return dest_path
@@ -89,6 +147,8 @@ def _download_with_pytubefix(url: str, dest_path: Path, logger: logging.Logger) 
             last_err = str(exc) or exc.__class__.__name__
             logger.warning("pytubefix (%s) failed for %s: %s", client_name, dest_path.name, last_err[:150])
         finally:
+            if pbar is not None:
+                pbar.close()
             for p in (part_path, v_tmp, a_tmp):
                 p.unlink(missing_ok=True)
 
@@ -144,11 +204,48 @@ def _download_with_ytdlp(url: str, dest_path: Path, logger: logging.Logger) -> P
     for attempt_idx, cmd in enumerate(attempts, 1):
         for leftover in dest_path.parent.glob(f"{dest_path.stem}.part*"):
             leftover.unlink(missing_ok=True)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
-        if proc.returncode == 0 and part_path.exists() and part_path.stat().st_size > 0:
+        full_cmd = cmd + ["--newline", "--progress-template", "download:DLPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s"]
+        proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        pbar = tqdm(
+            total=None,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+            desc=f"DL {dest_path.name[:28]}",
+            position=2,
+            leave=False,
+            dynamic_ncols=True,
+        )
+        tail_lines: list[str] = []
+        last_dl = 0
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if line.startswith("DLPROG "):
+                    parts = line.split()
+                    if len(parts) >= 4:
+                        try:
+                            dl_b = int(float(parts[1])) if parts[1] != "NA" else 0
+                            tot_b = int(float(parts[2])) if parts[2] != "NA" else (int(float(parts[3])) if parts[3] != "NA" else 0)
+                            if tot_b > 0 and pbar.total != tot_b:
+                                pbar.total = tot_b
+                            if dl_b > last_dl:
+                                pbar.update(dl_b - last_dl)
+                                last_dl = dl_b
+                        except ValueError:
+                            pass
+                elif line:
+                    tail_lines.append(line)
+                    if len(tail_lines) > 10:
+                        tail_lines.pop(0)
+            rc = proc.wait(timeout=3600)
+        finally:
+            pbar.close()
+        if rc == 0 and part_path.exists() and part_path.stat().st_size > 0:
             part_path.replace(dest_path)
             return dest_path
-        last_err = (proc.stderr or proc.stdout or "yt-dlp failed").strip()
+        last_err = "\n".join(tail_lines) or "yt-dlp failed"
         if attempt_idx < len(attempts):
             logger.warning("yt-dlp primary format failed for %s; retrying fallback format (-f b)...", dest_path.name)
 
