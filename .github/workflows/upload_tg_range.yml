@@ -14,7 +14,7 @@ on:
       folder_name:
         description: "Target folder name on Byse.sx and Vidara"
         required: false
-        default: "English Arthakosh"
+        default: "perfection 12.0"
 
 jobs:
   upload-tg-range:
