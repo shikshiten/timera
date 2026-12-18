@@ -1,0 +1,68 @@
+name: Upload Telegram Range (3912..4050)
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_id:
+        description: "Start Telegram message ID"
+        required: false
+        default: "3912"
+      max_id:
+        description: "End Telegram message ID"
+        required: false
+        default: "4050"
+      folder_name:
+        description: "Target folder name on Byse.sx and Vidara"
+        required: false
+        default: "English Arthakosh"
+
+jobs:
+  upload-tg-range:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -r requirements_kaggle.txt
+
+      - name: Restore .env from GitHub Secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
+            exit 1
+          fi
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Run Telegram Range Pipeline
+        run: |
+          python -u tg_quant_pipeline.py \
+            --channel-id -1004311147240 \
+            --min-id "${{ github.event.inputs.min_id }}" \
+            --max-id "${{ github.event.inputs.max_id }}" \
+            --folder-name "${{ github.event.inputs.folder_name }}" \
+            --download-dir "./tg_downloads" \
+            --no-archive \
+            --no-catbox \
+            --no-youtube
+
+      - name: Upload Report & Logs Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tg-range-report-${{ github.run_number }}
+          path: |
+            UPLOAD_REPORT_*.md
+            logs/
+          if-no-files-found: ignore

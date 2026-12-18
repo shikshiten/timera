@@ -128,9 +128,11 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
     logger, log_path = setup_logging(log_dir, verbose=args.verbose)
     logger.info("Quant Pipeline initialized | Channel: %s | Range: %d..%d | Log: %s", args.channel_id, args.min_id, args.max_id, log_path)
 
-    state_path = BASE_DIR / "upload_state_quant.json"
-    report_path = BASE_DIR / "UPLOAD_REPORT_QUANT.md"
-    download_root = Path(args.download_dir) / "Quant"
+    folder_name = (getattr(args, "folder_name", "") or "Quant").strip() or "Quant"
+    folder_slug = re.sub(r"[^a-z0-9]+", "_", folder_name.lower()).strip("_") or "quant"
+    state_path = BASE_DIR / ("upload_state_quant.json" if folder_name == "Quant" else f"upload_state_{folder_slug}.json")
+    report_path = BASE_DIR / ("UPLOAD_REPORT_QUANT.md" if folder_name == "Quant" else f"UPLOAD_REPORT_{folder_slug.upper()}.md")
+    download_root = Path(args.download_dir) / folder_name
     download_root.mkdir(parents=True, exist_ok=True)
 
     tg_api_id_str = os.getenv("TG_API_ID", "").strip()
@@ -215,7 +217,7 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
         try:
             async with aiohttp.ClientSession() as b_sess:
                 embed_dom = await byse_client._get_embed_domain(b_sess)
-                fld_id = await byse_client.get_or_create_folder(b_sess, "Quant")
+                fld_id = await byse_client.get_or_create_folder(b_sess, folder_name)
                 page_no = 1
                 while True:
                     params: dict[str, object] = {"key": byse_client.api_key, "per_page": 100, "page": page_no}
@@ -237,14 +239,14 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
                             break
                         page_no += 1
             if byse_remote_by_msgid:
-                logger.info("Synced %d already-uploaded video(s) from Byse.sx 'Quant' folder.", len(byse_remote_by_msgid))
+                logger.info("Synced %d already-uploaded video(s) from Byse.sx '%s' folder.", len(byse_remote_by_msgid), folder_name)
         except Exception as sync_exc:
             logger.warning("Byse.sx remote sync skipped: %s", sync_exc)
 
     if mixdrop_enabled and mixdrop_client:
         try:
             async with aiohttp.ClientSession() as m_sess:
-                m_fld = await mixdrop_client.get_or_create_folder(m_sess, "Quant")
+                m_fld = await mixdrop_client.get_or_create_folder(m_sess, folder_name)
                 page_no = 1
                 while True:
                     m_params: dict[str, object] = {"email": mixdrop_client.email, "key": mixdrop_client.api_key, "page": page_no}
@@ -267,14 +269,14 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
                             break
                         page_no += 1
             if mixdrop_remote_by_msgid:
-                logger.info("Synced %d already-uploaded video(s) from MixDrop 'Quant' folder.", len(mixdrop_remote_by_msgid))
+                logger.info("Synced %d already-uploaded video(s) from MixDrop '%s' folder.", len(mixdrop_remote_by_msgid), folder_name)
         except Exception as sync_exc:
             logger.warning("MixDrop remote sync skipped: %s", sync_exc)
 
     if vidara_enabled and vidara_client:
         try:
             async with aiohttp.ClientSession() as v_sess:
-                v_fld = await vidara_client.get_or_create_folder(v_sess, "Quant")
+                v_fld = await vidara_client.get_or_create_folder(v_sess, folder_name)
                 for scan_fld in ([v_fld, None] if v_fld else [None]):
                     page_no = 1
                     while True:
@@ -300,7 +302,7 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
                                 break
                             page_no += 1
             if vidara_remote_by_msgid:
-                logger.info("Synced %d already-uploaded video(s) from Vidara 'Quant' folder.", len(vidara_remote_by_msgid))
+                logger.info("Synced %d already-uploaded video(s) from Vidara '%s' folder.", len(vidara_remote_by_msgid), folder_name)
         except Exception as sync_exc:
             logger.warning("Vidara remote sync skipped: %s", sync_exc)
 
@@ -328,12 +330,12 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
             raw_name = getattr(msg.file, "name", None) or f"lecture_{msg.id}.mp4"
             fname = _safe_filename(raw_name, msg.id)
             size = int(msg.document.size) if msg.document else 0
-            rel_key = f"Quant/{fname}"
+            rel_key = f"{folder_name}/{fname}"
             local_path = download_root / fname
             lec = LocalLecture(
                 path=local_path,
                 rel_key=rel_key,
-                subject="Quant",
+                subject=folder_name,
                 filename=fname,
                 title=clean_lecture_title(raw_name),
                 size=size,
@@ -344,7 +346,7 @@ async def run_quant_pipeline(args: argparse.Namespace) -> int:
                 rec = uploads.setdefault(rel_key, {
                     "media_type": "video",
                     "filename": fname,
-                    "subject": "Quant",
+                    "subject": folder_name,
                     "size": size,
                     "remote_status": "uploaded",
                 })
@@ -432,6 +434,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p.add_argument("--min-id", type=int, default=DEFAULT_MIN_MSG_ID)
     p.add_argument("--max-id", type=int, default=DEFAULT_MAX_MSG_ID)
     p.add_argument("--download-dir", default=str(BASE_DIR / "quant_downloads"))
+    p.add_argument("--folder-name", default="Quant", help="Target folder name on Byse.sx / MixDrop / Vidara.")
     p.add_argument("--keep-local", action="store_true")
     p.add_argument("--no-archive", action="store_true")
     p.add_argument("--no-catbox", action="store_true")
