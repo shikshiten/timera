@@ -138,9 +138,9 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
     tg_sess_path = Path(tg_sess_name) if Path(tg_sess_name).is_absolute() else (BASE_DIR / tg_sess_name)
 
     if tg_sess_path.exists():
-        client = TelegramClient(str(tg_sess_path.with_suffix("")), tg_api_id, tg_api_hash)
+        client = TelegramClient(str(tg_sess_path.with_suffix("")), tg_api_id, tg_api_hash, receive_updates=False)
     elif tg_str:
-        client = TelegramClient(StringSession(tg_str), tg_api_id, tg_api_hash)
+        client = TelegramClient(StringSession(tg_str), tg_api_id, tg_api_hash, receive_updates=False)
     else:
         logger.error("No Telegram session found.")
         return 1
@@ -243,7 +243,35 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
 
                 dest = dl_dir / safe_name
                 if not dest.exists() or dest.stat().st_size != sz:
-                    await client.download_media(msg, file=str(dest))
+                    dl_ok = False
+                    for dl_try in range(1, 5):
+                        try:
+                            if not client.is_connected():
+                                await client.connect()
+                            await client.download_media(msg, file=str(dest))
+                            if dest.exists() and dest.stat().st_size > 0:
+                                dl_ok = True
+                                break
+                        except BaseException as dl_exc:
+                            if isinstance(dl_exc, KeyboardInterrupt):
+                                raise
+                            logger.warning(
+                                "Telegram download interrupted for #%s (%s), retry %d/4...",
+                                key, dl_exc.__class__.__name__, dl_try,
+                            )
+                            await asyncio.sleep(3.0 * dl_try)
+                    if not dl_ok:
+                        logger.error("Skipping #%s %s after 4 download retries.", key, title[:35])
+                        rows.append({
+                            "msg_id": key,
+                            "title": title,
+                            "size_str": size_str,
+                            "archive_url": rec.get("archive_url", ""),
+                            "catbox_url": rec.get("catbox_url", ""),
+                            "archive_err": "DL failed",
+                            "catbox_err": "DL failed",
+                        })
+                        continue
 
                 async def _do_arch() -> tuple[bool, Optional[str], Optional[str]]:
                     if not need_arch:
