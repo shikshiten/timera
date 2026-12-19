@@ -189,12 +189,47 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
         rows: list[dict[str, str]] = []
 
         async with aiohttp.ClientSession() as session:
+            # Auto-skip PDFs already uploaded to Archive.org bucket (for fresh GitHub Actions runners)
+            archive_existing: set[str] = set()
+            if archive_client.is_configured and archive_pdf_bucket:
+                try:
+                    meta_url = f"https://archive.org/metadata/{archive_pdf_bucket}"
+                    async with session.get(meta_url, timeout=aiohttp.ClientTimeout(total=30)) as m_resp:
+                        if m_resp.status == 200:
+                            m_data = await m_resp.json()
+                            for f in m_data.get("files") or []:
+                                fname = str(f.get("name") or "").lstrip("/")
+                                if fname.lower().endswith(".pdf"):
+                                    archive_existing.add(fname)
+                    if archive_existing:
+                        logger.info("Synced %d already-uploaded PDF(s) from Archive.org bucket '%s'.", len(archive_existing), archive_pdf_bucket)
+                except Exception as exc:
+                    logger.warning("Archive.org PDF metadata sync skipped: %s", exc)
+
+            newly_uploaded_cat_urls: list[str] = []
             for idx, (msg, raw_name, sz) in enumerate(pdf_msgs, 1):
                 key = str(msg.id)
                 rec = state.setdefault(key, {})
                 safe_name = _safe_pdf_name(raw_name, msg.id)
                 title = Path(raw_name).stem
                 size_str = f"{sz / (1024 * 1024):.2f} MB" if sz >= 1024 * 1024 else f"{sz / 1024:.1f} KB"
+                remote_key = f"{folder_slug}/{safe_name}"
+                clean_remote_key = re.sub(r"[^A-Za-z0-9._/\-]", "_", remote_key).lstrip("/")
+
+                if clean_remote_key in archive_existing and not rec.get("archive_url"):
+                    rec["archive_url"] = f"https://archive.org/download/{archive_pdf_bucket}/{clean_remote_key}"
+                    if not rec.get("catbox_url"):
+                        rec["catbox_url"] = ""
+                        rows.append({
+                            "msg_id": key,
+                            "title": title,
+                            "size_str": size_str,
+                            "archive_url": rec["archive_url"],
+                            "catbox_url": "",
+                            "archive_err": "",
+                            "catbox_err": "Already on Archive",
+                        })
+                        continue
 
                 need_arch = archive_client.is_configured and not rec.get("archive_url")
                 need_cat = catbox_client.is_configured and not rec.get("catbox_url")
@@ -212,8 +247,6 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
                 dest = dl_dir / safe_name
                 if not dest.exists() or dest.stat().st_size != sz:
                     await client.download_media(msg, file=str(dest))
-
-                remote_key = f"{folder_slug}/{safe_name}"
 
                 async def _do_arch() -> tuple[bool, Optional[str], Optional[str]]:
                     if not need_arch:
@@ -236,6 +269,7 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
                     rec["archive_url"] = url_a
                 if ok_c and url_c:
                     rec["catbox_url"] = url_c
+                    newly_uploaded_cat_urls.append(url_c)
 
                 row = {
                     "msg_id": key,
@@ -261,12 +295,10 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
                 )
 
             catbox_album_url = ""
-            if catbox_client.is_configured:
-                all_cat_urls = [r["catbox_url"] for r in rows if r.get("catbox_url")]
-                if all_cat_urls:
-                    catbox_album_url = await _create_catbox_album(
-                        session, catbox_client.userhash, folder_name, all_cat_urls, logger
-                    )
+            if catbox_client.is_configured and newly_uploaded_cat_urls:
+                catbox_album_url = await _create_catbox_album(
+                    session, catbox_client.userhash, folder_name, newly_uploaded_cat_urls, logger
+                )
 
         _write_report(
             report_path,
