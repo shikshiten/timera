@@ -1,0 +1,100 @@
+name: Upload Math Hero 2026 (2202..2776)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to run: both (PDFs first then videos), pdfs_only, or videos_only"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - pdfs_only
+          - videos_only
+      min_id:
+        description: "Start Telegram message ID"
+        required: false
+        default: "2202"
+      max_id:
+        description: "End Telegram message ID"
+        required: false
+        default: "2776"
+      folder_name:
+        description: "Target folder/album name"
+        required: false
+        default: "math hero 2026"
+
+jobs:
+  upload-math-hero-2026:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -r requirements_kaggle.txt
+
+      - name: Restore .env from GitHub Secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
+            exit 1
+          fi
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Upload PDFs to Archive.org + Catbox (with Album)
+        if: ${{ github.event.inputs.mode == 'both' || github.event.inputs.mode == 'pdfs_only' }}
+        run: |
+          python -u tg_pdf_uploader.py \
+            --channel-id -1004311147240 \
+            --min-id "${{ github.event.inputs.min_id }}" \
+            --max-id "${{ github.event.inputs.max_id }}" \
+            --folder-name "${{ github.event.inputs.folder_name }}" \
+            --pdf-bucket "math-hero-2026-pdfs" \
+            --download-dir "./pdf_downloads"
+
+      - name: Upload PDF Links Artifact
+        if: always() && (github.event.inputs.mode == 'both' || github.event.inputs.mode == 'pdfs_only')
+        uses: actions/upload-artifact@v4
+        with:
+          name: math-hero-2026-pdf-links-${{ github.run_number }}
+          path: |
+            PDF_LINKS_*.md
+            pdf_state_*.json
+          if-no-files-found: ignore
+
+      - name: Upload Videos to Byse.sx + Vidara
+        if: ${{ github.event.inputs.mode == 'both' || github.event.inputs.mode == 'videos_only' }}
+        run: |
+          python -u tg_quant_pipeline.py \
+            --channel-id -1004311147240 \
+            --min-id "${{ github.event.inputs.min_id }}" \
+            --max-id "${{ github.event.inputs.max_id }}" \
+            --folder-name "${{ github.event.inputs.folder_name }}" \
+            --download-dir "./math_hero_downloads" \
+            --no-archive \
+            --no-catbox \
+            --no-youtube
+
+      - name: Upload Video Report & Logs Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: math-hero-2026-report-${{ github.run_number }}
+          path: |
+            UPLOAD_REPORT_*.md
+            PDF_LINKS_*.md
+            logs/
+          if-no-files-found: ignore
