@@ -218,16 +218,13 @@ async def run_pdf_uploader(args: argparse.Namespace) -> int:
 
                 if clean_remote_key in archive_existing and not rec.get("archive_url"):
                     rec["archive_url"] = f"https://archive.org/download/{archive_pdf_bucket}/{clean_remote_key}"
-                    if not rec.get("catbox_url"):
-                        rec["catbox_url"] = ""
+                    if not catbox_client.is_configured or rec.get("catbox_url"):
                         rows.append({
                             "msg_id": key,
                             "title": title,
                             "size_str": size_str,
                             "archive_url": rec["archive_url"],
-                            "catbox_url": "",
-                            "archive_err": "",
-                            "catbox_err": "Already on Archive",
+                            "catbox_url": rec.get("catbox_url", ""),
                         })
                         continue
 

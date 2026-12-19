@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "What to run: both (PDFs first then videos), pdfs_only, or videos_only"
+        description: "What to run: videos_only (default), both, or pdfs_only"
         required: false
-        default: "both"
+        default: "videos_only"
         type: choice
         options:
           - both
