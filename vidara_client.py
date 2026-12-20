@@ -154,12 +154,14 @@ class VidaraClient:
                         continue
 
                     data: dict[str, Any] = json.loads(txt)
-                    filecode = str(data.get("filecode") or data.get("file_code") or "").strip()
+                    raw_filecode = str(data.get("filecode") or data.get("file_code") or "").strip()
                     url = str(data.get("url") or "").strip()
-                    if not filecode and isinstance(data.get("files"), list) and data["files"]:
-                        filecode = str(data["files"][0].get("filecode") or data["files"][0].get("file_code") or "").strip()
-                    if not url and filecode:
-                        url = f"https://vidara.so/v/{filecode}"
+                    if not raw_filecode and isinstance(data.get("files"), list) and data["files"]:
+                        raw_filecode = str(data["files"][0].get("filecode") or data["files"][0].get("file_code") or "").strip()
+                    # Vidara sometimes returns a full embed URL in `filecode` — strip it down to the bare ID
+                    filecode = raw_filecode.rstrip("/").split("/")[-1].split("?")[0] if "/" in raw_filecode else raw_filecode
+                    if not url and raw_filecode:
+                        url = raw_filecode if raw_filecode.startswith("http") else f"https://vidara.so/v/{filecode}"
 
                     if url and filecode:
                         if fld_id:
@@ -169,15 +171,23 @@ class VidaraClient:
                                     async with active_session.get(
                                         f"{self.API_BASE}/video/move",
                                         params={"api_key": self.api_key, "filecode": filecode, "fld_id": fld_id},
-                                        timeout=aiohttp.ClientTimeout(total=20),
+                                        timeout=aiohttp.ClientTimeout(total=30),
                                     ) as mv_resp:
                                         mv_txt = await mv_resp.text()
                                         mv_data = json.loads(mv_txt) if mv_txt else {}
                                         if mv_resp.status == 200 and int(mv_data.get("status") or 0) == 200:
                                             break
+                                        if mv_try == 3:
+                                            self.logger.warning(
+                                                "Vidara /video/move HTTP %d for %s: %s",
+                                                mv_resp.status,
+                                                filecode,
+                                                mv_txt[:200],
+                                            )
                                 except Exception as mv_exc:
                                     if mv_try == 3:
-                                        self.logger.warning("Vidara /video/move failed for %s: %s", filecode, mv_exc)
+                                        err_msg = str(mv_exc) or mv_exc.__class__.__name__
+                                        self.logger.warning("Vidara /video/move failed for %s: %s", filecode, err_msg)
                         if progress_cb:
                             progress_cb(file_size, file_size)
                         return True, url, None

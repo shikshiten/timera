@@ -130,7 +130,8 @@ class ByseClient:
         for attempt in range(1, max_retries + 1):
             own_session = session is None
             timeout = aiohttp.ClientTimeout(total=7200, sock_connect=30, sock_read=180)
-            active_session = session or aiohttp.ClientSession(timeout=timeout)
+            connector = aiohttp.TCPConnector(force_close=True, enable_cleanup_closed=True) if own_session else None
+            active_session = session or aiohttp.ClientSession(timeout=timeout, connector=connector)
             try:
                 upload_url, srv_err = await self._get_upload_server(active_session)
                 if not upload_url:
