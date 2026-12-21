@@ -1,0 +1,110 @@
+name: Extract Telegram Posts
+
+on:
+  workflow_dispatch:
+    inputs:
+      specs:
+        description: "Post links / ranges (space, comma or newline separated). Example: https://t.me/c/1234567890/100-110 @SomeChannel:5-8"
+        required: true
+        type: string
+      batch_name:
+        description: "Batch / folder name (captions + Byse/Vidara/Archive folder)"
+        required: true
+        default: "extracts"
+        type: string
+      dry_run:
+        description: "Dry run only (fetch metadata, no download/upload/state write)"
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: "Force reupload even if encrypted state says already done"
+        required: false
+        default: false
+        type: boolean
+      time_budget:
+        description: "Graceful time budget in minutes (keep under ~330; job max 360)"
+        required: false
+        default: "300"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extract-telegram-posts
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -q -r requirements.txt
+
+      - name: Run extractor unit tests
+        run: |
+          python -B tests/test_extract_upload_pipeline.py
+
+      - name: Restore .env from GitHub Secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
+            exit 1
+          fi
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Run extractor
+        env:
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          TG_STRING_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
+          STATE_FILE: state/extract_state.enc.json
+          EXTRACT_SPECS: ${{ inputs.specs }}
+          EXTRACT_BATCH_NAME: ${{ inputs.batch_name }}
+          TIME_BUDGET_MINUTES: ${{ inputs.time_budget }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
+          KETTER_TMP_DIR: ${{ runner.temp }}/ketter_media
+        run: |
+          set -euo pipefail
+          ARGS=(--batch-name "$EXTRACT_BATCH_NAME" --report reports/last_run.md --time-budget-minutes "${TIME_BUDGET_MINUTES:-300}")
+          if [ "${DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
+          if [ "${FORCE:-false}" = "true" ]; then ARGS+=(--force); fi
+          python -u extract_upload_pipeline.py "${ARGS[@]}"
+
+      - name: Commit encrypted state
+        if: always() && github.event.inputs.dry_run != 'true'
+        run: |
+          if [ ! -f state/extract_state.enc.json ]; then
+            echo "No encrypted state file generated."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/extract_state.enc.json
+          if git diff --cached --quiet; then
+            echo "State unchanged."
+            exit 0
+          fi
+          git commit -m "Update extract state [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "Encrypted state pushed."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "State push failed."
+          exit 1

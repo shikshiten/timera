@@ -9,8 +9,11 @@ yt_token.json
 
 # Runtime state, reports, logs & downloads
 logs/
+reports/
 *_downloads/
 downloads/
+state/*.tmp
+*.tmp
 upload_state*.json
 UPLOAD_REPORT_*.md
 .archive_browser_profile/

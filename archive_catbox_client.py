@@ -66,11 +66,13 @@ class ArchiveOrgClient:
         *,
         is_video: bool = True,
         title: str = "",
+        content_type: str = "",
+        archive_mediatype: str = "",
         progress_cb: Optional[Callable[[int, int], None]] = None,
         max_retries: int = 5,
         session: Optional[aiohttp.ClientSession] = None,
     ) -> tuple[bool, Optional[str], Optional[str]]:
-        """Upload a local video or PDF to archive.org and return (success, download_url, error)."""
+        """Upload a local file to archive.org and return (success, download_url, error)."""
         if not self.is_configured:
             return False, None, "ARCHIVE_ACCESS_KEY / ARCHIVE_SECRET_KEY not configured"
 
@@ -85,14 +87,18 @@ class ArchiveOrgClient:
         put_url = f"https://s3.us.archive.org/{bucket}/{quoted_key}"
         download_url = f"https://archive.org/download/{bucket}/{quoted_key}"
 
+        if not content_type:
+            content_type = "video/mp4" if is_video else "application/pdf"
+        if not archive_mediatype:
+            archive_mediatype = "movies" if is_video else "texts"
         headers = {
             "Authorization": f"LOW {self.access_key}:{self.secret_key}",
             "x-archive-auto-make-bucket": "1",
-            "x-archive-meta-mediatype": "movies" if is_video else "texts",
+            "x-archive-meta-mediatype": archive_mediatype,
             "x-archive-meta-collection": "opensource",
             "x-archive-queue-derive": "0",
             "x-archive-keep-old-version": "0",
-            "Content-Type": "video/mp4" if is_video else "application/pdf",
+            "Content-Type": content_type,
             "Content-Length": str(file_size),
         }
         if title:

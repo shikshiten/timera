@@ -1,0 +1,234 @@
+"""Unit tests for extract_upload_pipeline helpers (no Telegram/network needed)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from extract_upload_pipeline import (
+    PostTarget,
+    SpecError,
+    classify_message_media,
+    compute_required_destinations,
+    decrypt_state_bytes,
+    empty_state,
+    encrypt_state_bytes,
+    file_is_complete,
+    load_state_file,
+    make_caption,
+    merge_states,
+    parse_specs,
+    save_state_file,
+    target_is_complete,
+)
+
+
+class TestParseSpecs(unittest.TestCase):
+    def test_public_and_private_links(self) -> None:
+        targets = parse_specs(
+            "https://t.me/SomeChannel/123\n"
+            "t.me/c/1234567890/55?single\n"
+            "https://t.me/s/SomeChannel/9\n"
+            "https://t.me/SomeChannel/2/77\n"
+        )
+        self.assertEqual(
+            targets,
+            [
+                PostTarget("SomeChannel", 123, "https://t.me/SomeChannel/123"),
+                PostTarget(1234567890, 55, "t.me/c/1234567890/55?single"),
+                PostTarget("SomeChannel", 9, "https://t.me/s/SomeChannel/9"),
+                PostTarget("SomeChannel", 77, "https://t.me/SomeChannel/2/77"),
+            ],
+        )
+
+    def test_private_range_and_id_lists(self) -> None:
+        targets = parse_specs(
+            "https://t.me/c/1234567890/100-102\n"
+            "https://t.me/SomeChannel/10,12,15-16\n"
+        )
+        self.assertEqual(
+            [(t.chat, t.msg_id) for t in targets],
+            [
+                (1234567890, 100), (1234567890, 101), (1234567890, 102),
+                ("SomeChannel", 10), ("SomeChannel", 12), ("SomeChannel", 15), ("SomeChannel", 16),
+            ],
+        )
+
+    def test_chat_range_forms(self) -> None:
+        targets = parse_specs("@SomeChannel:5-6; SomeChannel:9; -1002621281153:20-21")
+        self.assertEqual(
+            [(t.chat, t.msg_id) for t in targets],
+            [
+                ("SomeChannel", 5), ("SomeChannel", 6),
+                ("SomeChannel", 9),
+                (-1002621281153, 20), (-1002621281153, 21),
+            ],
+        )
+
+    def test_dedupe_comments_and_commas_between_links(self) -> None:
+        targets = parse_specs(
+            "# heading comment\n"
+            "https://t.me/SomeChannel/1, https://t.me/SomeChannel/1, https://t.me/c/555/2"
+        )
+        self.assertEqual(
+            [(t.chat, t.msg_id) for t in targets],
+            [("SomeChannel", 1), (555, 2)],
+        )
+
+    def test_invalid_specs_raise(self) -> None:
+        for bad in (
+            "https://t.me/c/123/abc",
+            "https://t.me/c/123/20-10",
+            "https://t.me/+InviteHash",
+            "hello-world",
+            "@SomeChannel:abc",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(SpecError):
+                    parse_specs(bad)
+
+    def test_range_limit(self) -> None:
+        with self.assertRaises(SpecError):
+            parse_specs("https://t.me/c/123/1-100", max_range=50)
+
+
+class TestMediaAndDestinations(unittest.TestCase):
+    def test_required_destinations(self) -> None:
+        enabled = {"telegram": True, "byse": True, "vidara": True, "archive": True, "catbox": True}
+        self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "byse", "vidara"])
+        self.assertEqual(compute_required_destinations(False, enabled), ["telegram", "archive", "catbox"])
+        enabled["byse"] = False
+        self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "vidara"])
+
+    def test_classify_document_and_photo(self) -> None:
+        fake_doc = SimpleNamespace(
+            attributes=[SimpleNamespace()],
+            mime_type="application/pdf",
+            size=1234,
+        )
+        # Use real Telethon attribute classes via import
+        from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
+
+        fake_doc.attributes = [DocumentAttributeFilename("Lecture 1.pdf")]
+        msg = SimpleNamespace(id=5, document=fake_doc, photo=None, file=None)
+        info = classify_message_media(msg)
+        assert info is not None
+        self.assertEqual(info["filename"], "Lecture 1.pdf")
+        self.assertFalse(info["is_video"])
+        self.assertEqual(info["size"], 1234)
+
+        vid_doc = SimpleNamespace(
+            attributes=[DocumentAttributeFilename("v.mp4"), DocumentAttributeVideo(0, 10, 20)],
+            mime_type="video/mp4",
+            size=999,
+        )
+        info_v = classify_message_media(SimpleNamespace(id=6, document=vid_doc, photo=None, file=None))
+        assert info_v is not None
+        self.assertTrue(info_v["is_video"])
+
+        photo_msg = SimpleNamespace(id=7, document=None, photo=object(), file=SimpleNamespace(size=55))
+        info_p = classify_message_media(photo_msg)
+        assert info_p is not None
+        self.assertEqual(info_p["filename"], "photo_7.jpg")
+        self.assertFalse(info_p["is_video"])
+        self.assertIsNone(classify_message_media(SimpleNamespace(id=8, document=None, photo=None)))
+
+    def test_caption_within_limit(self) -> None:
+        cap = make_caption(
+            batch_name="My Batch " * 30,
+            chat_title="Channel " * 30,
+            title="Title " * 100,
+            filename="a" * 200 + ".mp4",
+            size=123456789,
+            is_video=True,
+        )
+        self.assertLess(len(cap), 760)
+
+
+class TestStateHelpers(unittest.TestCase):
+    def _done_file(self, mid: int = 1) -> dict:
+        return {
+            "msg_id": mid,
+            "filename": "x.pdf",
+            "size": 10,
+            "is_video": False,
+            "mime_type": "application/pdf",
+            "required": ["telegram", "archive", "catbox"],
+            "uploads": {
+                "telegram": {"ok": True, "url": "https://t.me/c/2621281153/1"},
+                "archive": {"ok": True, "url": "https://archive.org/download/b/x.pdf"},
+                "catbox": {"ok": True, "url": "https://files.catbox.moe/x.pdf"},
+            },
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+
+    def test_file_and_target_completion(self) -> None:
+        f = self._done_file()
+        self.assertTrue(file_is_complete(f))
+        f2 = json.loads(json.dumps(f))
+        del f2["uploads"]["catbox"]
+        self.assertFalse(file_is_complete(f2))
+        f2["uploads"]["catbox"] = {"ok": False, "skipped": True, "error": "too big"}
+        self.assertTrue(file_is_complete(f2))
+
+        rec = {"status": "done", "files": {"1": f}}
+        self.assertTrue(target_is_complete(rec))
+        self.assertTrue(target_is_complete({"status": "skipped_no_media", "files": {}}))
+
+    def test_merge_preserves_success_when_other_side_missing(self) -> None:
+        state_a = empty_state()
+        state_a["targets"]["-100123:1"] = {
+            "key": "-100123:1",
+            "status": "partial",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "files": {"1": self._done_file()},
+        }
+        state_a["message_index"]["-100123:1"] = "-100123:1"
+
+        state_b = empty_state()
+        partial_file = self._done_file()
+        del partial_file["uploads"]["catbox"]
+        partial_file["updated_at"] = "2026-01-02T00:00:00+00:00"
+        state_b["targets"]["-100123:1"] = {
+            "key": "-100123:1",
+            "status": "partial",
+            "updated_at": "2026-01-02T00:00:00+00:00",
+            "files": {"1": partial_file},
+        }
+        merged = merge_states(state_a, state_b)
+        rec = merged["targets"]["-100123:1"]
+        self.assertEqual(rec["status"], "done")
+        self.assertEqual(rec["files"]["1"]["uploads"]["catbox"]["url"], "https://files.catbox.moe/x.pdf")
+
+    def test_encrypt_decrypt_and_state_file(self) -> None:
+        from cryptography.fernet import Fernet
+
+        key = Fernet.generate_key().decode()
+        raw = json.dumps({"hello": "world"}).encode()
+        enc = encrypt_state_bytes(raw, key)
+        self.assertEqual(decrypt_state_bytes(enc, key), raw)
+        self.assertNotIn(b"world", enc)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state" / "extract_state.enc.json"
+            state = empty_state()
+            state["targets"]["x"] = {"status": "done", "files": {}}
+            save_state_file(path, state, key)
+            loaded = load_state_file(path, key)
+            self.assertEqual(loaded["targets"]["x"]["status"], "done")
+            # plain file
+            plain_path = Path(td) / "plain.json"
+            save_state_file(plain_path, state, key, state_plain=True)
+            loaded_plain = load_state_file(plain_path, "", state_plain=True)
+            self.assertEqual(loaded_plain["targets"]["x"]["status"], "done")
+
+
+if __name__ == "__main__":
+    unittest.main()

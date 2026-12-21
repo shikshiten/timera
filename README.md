@@ -32,3 +32,51 @@ python abyss_uploader.py --batch new_batch
 ```
 
 Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_perfection12.bat) / [run_new_batch.bat](run_new_batch.bat).
+
+---
+
+## Telegram Post Extractor (GitHub Actions, Sanumo Base only)
+
+`extract_upload_pipeline.py` + `.github/workflows/extract_posts.yml` extract on-demand posts/albums from Telegram and upload from an ephemeral GitHub runner (nothing saved on your PC):
+
+| Media | Destinations |
+|---|---|
+| **Video** | **Sanumo Base** (`-1002621281153`) + **Byse.sx** + **Vidara** |
+| **Non-video** (PDF / document / photo / audio) | **Sanumo Base** + **Internet Archive** + **Catbox** |
+| Text-only / no media | Skipped (`skipped_no_media`) |
+
+- **@Filetosed_bot is not used** — no link generation/forwarding; files are only added to Sanumo Base.
+- Temp files stay on the runner's ephemeral disk and are deleted right after upload.
+- Progress is stored in two places:
+  1. `state/extract_state.enc.json` — Fernet-encrypted, committed back to this repo.
+  2. Telegram **Saved Messages** (`KETTER_STATE_V1`) of the logged-in account (`@Bookwormislie`).
+- Reruns skip already-complete destinations and retry only missing/failed ones (`--force` to reupload).
+
+### Run from GitHub Actions
+
+1. Repo → **Settings → Secrets and variables → Actions** already has `DOTENV_B64` (same `.env` used by existing workflows) and `TG_BOOKWORM_SESSION` (@Bookwormislie StringSession, used by the extractor for fetch + Sanumo Base upload). Add one more secret:
+   - `STATE_ENCRYPTION_KEY` — generate with:
+     ```powershell
+     python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+     ```
+2. **Actions → Extract Telegram Posts → Run workflow**:
+   - `specs`: links/ranges, e.g. `https://t.me/c/1234567890/100-110`, `@SomeChannel:5-8`, `channel/10,12,15-17`, `-1002621281153:50-60` (space/comma/newline/semicolon separated).
+   - `batch_name`: folder/caption name (e.g. `Maths Hero Batch 1`).
+   - `dry_run=true`: fetch metadata only (no download/upload/state write).
+   - `force=false`: dedupe on; `true` only if intentionally reuploading.
+   - `time_budget`: default `300` minutes (workflow job max ~6h; pipeline stops gracefully and saves state).
+3. The workflow commits the updated encrypted state file back to this repo (`contents: write`) and syncs Telegram Saved Messages.
+
+### Local CLI (debugging)
+
+```powershell
+python extract_upload_pipeline.py --specs "https://t.me/c/1234567890/100-110" --batch-name "Test Batch" --dry-run
+```
+
+Flags: `--specs-file`, `--state-file`, `--state-plain` (local/private only), `--force`, `--report`, `--tmp-dir`, `--time-budget-minutes`, `--skip-telegram/--skip-byse/--skip-vidara/--skip-archive/--skip-catbox`, `--no-telegram-state`.
+
+Tests:
+
+```powershell
+python -B tests/test_extract_upload_pipeline.py
+```
