@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from telethon import TelegramClient, errors
-from telethon.tl.types import DocumentAttributeFilename
+from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
 
 try:
     from FastTelethonhelper import upload_file as fast_upload_file
@@ -21,6 +21,28 @@ except ImportError:
     HAS_FAST_UPLOAD = False
 
 DEFAULT_BACKUP_CHANNEL_ID = -1002621281153  # Sanumo Base
+
+
+def build_media_attributes(
+    filename: str,
+    *,
+    is_video: bool,
+    duration: float = 0,
+    width: int = 0,
+    height: int = 0,
+) -> list:
+    """Build explicit Telegram document attributes so videos stay playable/streamable."""
+    attrs = [DocumentAttributeFilename(filename)]
+    if is_video:
+        attrs.append(
+            DocumentAttributeVideo(
+                duration=float(duration or 0),
+                w=max(1, int(width or 1)),
+                h=max(1, int(height or 1)),
+                supports_streaming=True,
+            )
+        )
+    return attrs
 
 
 class SanumoBaseClient:
@@ -81,6 +103,10 @@ class SanumoBaseClient:
         *,
         caption: str,
         is_video: bool,
+        mime_type: str = "",
+        video_duration: float = 0,
+        video_width: int = 0,
+        video_height: int = 0,
         progress_cb: Optional[Callable[[int, int], None]] = None,
         max_retries: int = 3,
     ) -> tuple[bool, str, Optional[str]]:
@@ -92,6 +118,20 @@ class SanumoBaseClient:
         file_size = os.path.getsize(file_path)
         fname = file_path.name
         last_err = "Unknown Telegram upload error"
+        attrs = build_media_attributes(
+            fname,
+            is_video=is_video,
+            duration=video_duration,
+            width=video_width,
+            height=video_height,
+        )
+        send_opts = dict(
+            caption=caption,
+            supports_streaming=is_video,
+            force_document=not is_video,
+            attributes=attrs,
+            mime_type=mime_type or None,
+        )
 
         for attempt in range(1, max_retries + 1):
             try:
@@ -107,20 +147,15 @@ class SanumoBaseClient:
                         msg = await self.client.send_file(
                             self._channel_entity,
                             file=input_file,
-                            caption=caption,
-                            supports_streaming=is_video,
-                            attributes=[DocumentAttributeFilename(fname)],
-                            force_document=not is_video,
+                            **send_opts,
                         )
                     else:
                         msg = await self.client.send_file(
                             self._channel_entity,
                             file=str(file_path),
-                            caption=caption,
-                            supports_streaming=is_video,
-                            force_document=not is_video,
                             part_size_kb=512,
                             progress_callback=progress_cb,
+                            **send_opts,
                         )
 
                 if progress_cb:

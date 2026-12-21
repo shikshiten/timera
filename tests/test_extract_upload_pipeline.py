@@ -30,6 +30,7 @@ from extract_upload_pipeline import (
     target_is_complete,
     target_is_complete_for_enabled,
 )
+from sanumo_base_client import build_media_attributes
 
 
 class TestParseSpecs(unittest.TestCase):
@@ -134,6 +135,16 @@ class TestMediaAndDestinations(unittest.TestCase):
         info_v = classify_message_media(SimpleNamespace(id=6, document=vid_doc, photo=None, file=None))
         assert info_v is not None
         self.assertTrue(info_v["is_video"])
+        self.assertEqual(info_v["video_width"], 10)
+        self.assertEqual(info_v["video_height"], 20)
+
+        attrs = build_media_attributes("v.mkv", is_video=True, duration=170, width=1280, height=720)
+        v_attrs = [a for a in attrs if isinstance(a, DocumentAttributeVideo)]
+        self.assertEqual(len(v_attrs), 1)
+        self.assertTrue(v_attrs[0].supports_streaming)
+        self.assertEqual((v_attrs[0].duration, v_attrs[0].w, v_attrs[0].h), (170.0, 1280, 720))
+        non_video_attrs = build_media_attributes("d.pdf", is_video=False)
+        self.assertFalse(any(isinstance(a, DocumentAttributeVideo) for a in non_video_attrs))
 
         photo_msg = SimpleNamespace(id=7, document=None, photo=object(), file=SimpleNamespace(size=55))
         info_p = classify_message_media(photo_msg)

@@ -283,7 +283,8 @@ def _merge_file_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     # prefer metadata from whichever was updated later, but keep all successful uploads
     base, other = (b, a) if (b.get("updated_at") or "") >= (a.get("updated_at") or "") else (a, b)
     merged = dict(base)
-    for k in ("filename", "size", "is_video", "mime_type", "required", "msg_id"):
+    for k in ("filename", "size", "is_video", "mime_type", "required", "msg_id",
+              "video_duration", "video_width", "video_height"):
         if not merged.get(k) and other.get(k):
             merged[k] = other[k]
     uploads_a = a.get("uploads") or {}
@@ -575,12 +576,14 @@ def classify_message_media(msg: Any) -> Optional[dict[str, Any]]:
     if doc is not None:
         attrs = list(getattr(doc, "attributes", []) or [])
         filename = ""
+        video_attr = None
         for attr in attrs:
-            if isinstance(attr, DocumentAttributeFilename) and getattr(attr, "file_name", None):
+            if isinstance(attr, DocumentAttributeFilename) and getattr(attr, "file_name", None) and not filename:
                 filename = attr.file_name
-                break
+            if isinstance(attr, DocumentAttributeVideo):
+                video_attr = attr
         mime = (getattr(doc, "mime_type", None) or "").strip() or "application/octet-stream"
-        is_video = any(isinstance(a, DocumentAttributeVideo) for a in attrs) or mime.lower().startswith("video/")
+        is_video = video_attr is not None or mime.lower().startswith("video/")
         size = int(getattr(doc, "size", 0) or 0)
         if not size:
             try:
@@ -590,13 +593,18 @@ def classify_message_media(msg: Any) -> Optional[dict[str, Any]]:
         if not filename:
             ext = mimetypes.guess_extension(mime) or ""
             filename = f"file_{getattr(msg, 'id', 0)}{ext}"
-        return {
+        result = {
             "filename": sanitize_filename(filename, f"file_{getattr(msg, 'id', 0)}"),
             "size": size,
             "is_video": bool(is_video),
             "mime_type": mime,
             "is_photo": False,
         }
+        if video_attr is not None:
+            result["video_duration"] = float(getattr(video_attr, "duration", 0) or 0)
+            result["video_width"] = int(getattr(video_attr, "w", 0) or 0)
+            result["video_height"] = int(getattr(video_attr, "h", 0) or 0)
+        return result
     if photo is not None:
         size = 0
         try:
@@ -784,6 +792,10 @@ class ExtractUploadPipeline:
                     path,
                     caption=caption,
                     is_video=bool(info["is_video"]),
+                    mime_type=info.get("mime_type") or "",
+                    video_duration=float(file_rec.get("video_duration") or 0),
+                    video_width=int(file_rec.get("video_width") or 0),
+                    video_height=int(file_rec.get("video_height") or 0),
                 )
                 if ok and backup_url:
                     return {"ok": True, "url": backup_url, "backup_url": backup_url}
@@ -868,6 +880,9 @@ class ExtractUploadPipeline:
                 "created_at": now,
                 "updated_at": now,
             }
+            for vk in ("video_duration", "video_width", "video_height"):
+                if info.get(vk):
+                    file_rec[vk] = info[vk]
             record.setdefault("files", {})[file_key] = file_rec
 
         # Always refresh metadata (filename/size may have been missing earlier)
@@ -876,6 +891,9 @@ class ExtractUploadPipeline:
             file_rec["size"] = int(info["size"])
         file_rec["is_video"] = bool(info["is_video"])
         file_rec["mime_type"] = info["mime_type"]
+        for vk in ("video_duration", "video_width", "video_height"):
+            if info.get(vk):
+                file_rec[vk] = info[vk]
         uploads = file_rec.setdefault("uploads", {})
         needed = [
             d for d in file_rec["required"]
