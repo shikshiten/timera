@@ -1,0 +1,78 @@
+name: Forward All Batches to Stutosed Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to forward (all | sanumo | channels)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - sanumo
+          - channels
+      batch_size:
+        description: "Messages per forward call (keep 25 to avoid FloodWait)"
+        required: false
+        default: "25"
+      batch_delay:
+        description: "Seconds between batches"
+        required: false
+        default: "5.0"
+
+jobs:
+  forward-backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -q telethon python-dotenv
+
+      - name: Restore .env and verify Bookworm session secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+          TG_BOOKWORM_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing!"
+            exit 1
+          fi
+          if [ -z "$TG_BOOKWORM_SESSION" ]; then
+            echo "ERROR: TG_BOOKWORM_SESSION secret is missing! Add @Bookwormislie StringSession as secret TG_BOOKWORM_SESSION."
+            exit 1
+          fi
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Restore resume state cache
+        uses: actions/cache@v4
+        with:
+          path: stutosed_backup_master_state.json
+          key: stutosed-backup-state-${{ github.run_id }}
+          restore-keys: |
+            stutosed-backup-state-
+
+      - name: Run FloodWait-safe Forwarder
+        env:
+          TG_BOOKWORM_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
+        run: |
+          python -u forward_all_to_stutosed_backup.py \
+            --mode "${{ github.event.inputs.mode }}" \
+            --batch-size "${{ github.event.inputs.batch_size }}" \
+            --batch-delay "${{ github.event.inputs.batch_delay }}"
+
+      - name: Save resume state artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stutosed-backup-state-${{ github.run_number }}
+          path: stutosed_backup_master_state.json
+          if-no-files-found: ignore
