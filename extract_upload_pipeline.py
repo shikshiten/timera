@@ -618,6 +618,27 @@ def compute_required_destinations(is_video: bool, enabled: dict[str, bool]) -> l
     return [d for d in names if enabled.get(d, False)]
 
 
+def merge_required_destinations(
+    existing: Optional[list[str]], required: list[str], force: bool = False
+) -> list[str]:
+    """Expand stored requirements when more destinations are enabled on a later run."""
+    if force or not existing:
+        return list(dict.fromkeys(required))
+    return list(dict.fromkeys([*existing, *required]))
+
+
+def target_is_complete_for_enabled(record: dict[str, Any], enabled: dict[str, bool]) -> bool:
+    files = record.get("files") or {}
+    if not files:
+        return record.get("status") == "skipped_no_media"
+    for fr in files.values():
+        current_req = compute_required_destinations(bool(fr.get("is_video")), enabled)
+        req = merge_required_destinations(fr.get("required"), current_req, force=False)
+        if not file_is_complete({**fr, "required": req}):
+            return False
+    return True
+
+
 def archive_mediatype_for(mime: str) -> str:
     mime = (mime or "").lower()
     if mime.startswith("image/"):
@@ -831,10 +852,9 @@ class ExtractUploadPipeline:
         existing = (record.get("files") or {}).get(file_key)
         if existing:
             file_rec = existing
-            if self.force:
-                file_rec["required"] = required
-            elif not file_rec.get("required"):
-                file_rec["required"] = required
+            file_rec["required"] = merge_required_destinations(
+                file_rec.get("required"), required, self.force
+            )
             file_rec["updated_at"] = now
         else:
             file_rec = {
@@ -958,7 +978,7 @@ class ExtractUploadPipeline:
         pre_key = msg_index.get(f"{peer_id}:{target.msg_id}")
         if pre_key and not self.force:
             rec = self.state.state["targets"].get(pre_key)
-            if rec and (target_is_complete(rec) or rec.get("status") == "skipped_no_media"):
+            if rec and (target_is_complete_for_enabled(rec, self.enabled) or rec.get("status") == "skipped_no_media"):
                 logger.info("[%d/%d] already done/skipped (%s) — not reuploading", index, total, rec.get("status"))
                 self.skipped += 1
                 self.report_rows.append({"status": "skipped", "source": target.raw, "key": pre_key})
@@ -985,7 +1005,7 @@ class ExtractUploadPipeline:
         msg_ids = [int(m.id) for m in msgs]
 
         existing_rec = self.state.state["targets"].get(key)
-        if existing_rec and not self.force and (target_is_complete(existing_rec) or existing_rec.get("status") == "skipped_no_media"):
+        if existing_rec and not self.force and (target_is_complete_for_enabled(existing_rec, self.enabled) or existing_rec.get("status") == "skipped_no_media"):
             logger.info("[%d/%d] already done — skipping", index, total)
             if not self.dry_run:
                 self.state.mark_dirty()

@@ -27,6 +27,14 @@ on:
         required: false
         default: "300"
         type: string
+      upload_mode:
+        description: "all = normal routing; sanumo_only = upload ONLY to Sanumo Base"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - sanumo_only
 
 permissions:
   contents: write
@@ -76,12 +84,14 @@ jobs:
           TIME_BUDGET_MINUTES: ${{ inputs.time_budget }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE: ${{ inputs.force }}
+          UPLOAD_MODE: ${{ inputs.upload_mode }}
           KETTER_TMP_DIR: ${{ runner.temp }}/ketter_media
         run: |
           set -euo pipefail
           ARGS=(--batch-name "$EXTRACT_BATCH_NAME" --report reports/last_run.md --time-budget-minutes "${TIME_BUDGET_MINUTES:-300}")
           if [ "${DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "${FORCE:-false}" = "true" ]; then ARGS+=(--force); fi
+          if [ "${UPLOAD_MODE:-all}" = "sanumo_only" ]; then ARGS+=(--skip-byse --skip-vidara --skip-archive --skip-catbox); fi
           python -u extract_upload_pipeline.py "${ARGS[@]}"
 
       - name: Commit encrypted state

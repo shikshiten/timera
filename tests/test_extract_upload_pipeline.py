@@ -23,10 +23,12 @@ from extract_upload_pipeline import (
     file_is_complete,
     load_state_file,
     make_caption,
+    merge_required_destinations,
     merge_states,
     parse_specs,
     save_state_file,
     target_is_complete,
+    target_is_complete_for_enabled,
 )
 
 
@@ -181,6 +183,32 @@ class TestStateHelpers(unittest.TestCase):
         rec = {"status": "done", "files": {"1": f}}
         self.assertTrue(target_is_complete(rec))
         self.assertTrue(target_is_complete({"status": "skipped_no_media", "files": {}}))
+
+    def test_required_expands_when_more_destinations_enabled(self) -> None:
+        self.assertEqual(
+            merge_required_destinations(["telegram"], ["telegram", "byse", "vidara"]),
+            ["telegram", "byse", "vidara"],
+        )
+        self.assertEqual(
+            merge_required_destinations(["telegram", "byse"], ["telegram", "vidara"], force=True),
+            ["telegram", "vidara"],
+        )
+        rec = {
+            "status": "done",
+            "files": {
+                "1": {
+                    "msg_id": 1,
+                    "filename": "v.mkv",
+                    "is_video": True,
+                    "required": ["telegram"],
+                    "uploads": {"telegram": {"ok": True, "url": "https://t.me/c/2621281153/1"}},
+                }
+            },
+        }
+        only_tg = {"telegram": True, "byse": False, "vidara": False, "archive": False, "catbox": False}
+        all_on = {"telegram": True, "byse": True, "vidara": True, "archive": True, "catbox": True}
+        self.assertTrue(target_is_complete_for_enabled(rec, only_tg))
+        self.assertFalse(target_is_complete_for_enabled(rec, all_on))
 
     def test_merge_preserves_success_when_other_side_missing(self) -> None:
         state_a = empty_state()
