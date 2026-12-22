@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -70,7 +71,7 @@ class ByseClient:
                         data = json.loads(await resp.text())
                         folders = (data.get("result") or {}).get("folders") or []
                         for f in folders:
-                            if str(f.get("name") or "").strip().lower() == clean_name.lower():
+                            if html.unescape(str(f.get("name") or "")).strip().lower() == clean_name.lower():
                                 fid = str(f.get("fld_id") or "").strip()
                                 if fid:
                                     self._folder_cache[clean_name] = fid

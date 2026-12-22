@@ -213,6 +213,7 @@ class ArchiveOrgClient:
         last_err = "Unknown curl upload error"
         cmd = [
             curl_bin,
+            "-g",
             "-sS",
             "--progress-meter",
             "--connect-timeout", "30",
