@@ -1,4 +1,4 @@
-name: Upload 9 Dec & 12-13 Dec (Bookwormislie)
+name: Upload 9 & 12-13 Dec Parmar (New Account @shikshitens)
 
 on:
   schedule:
@@ -14,22 +14,17 @@ on:
           - both
           - pdfs_only
           - videos_only
-      channel:
-        description: "all, 9dec, or 12dec"
+      topic_ids:
+        description: "Comma-separated topic IDs (empty = all 8 exact 9/12-13 Dec topics)"
         required: false
-        default: "all"
-        type: choice
-        options:
-          - all
-          - 9dec
-          - 12dec
+        default: ""
 
 concurrency:
-  group: upload-parmar-dec
+  group: upload-parmar
   cancel-in-progress: false
 
 jobs:
-  upload-parmar-dec:
+  upload-parmar:
     runs-on: ubuntu-latest
     timeout-minutes: 345
     steps:
@@ -47,65 +42,68 @@ jobs:
           sudo apt-get install -y -qq ffmpeg
           pip install -q -r requirements_kaggle.txt
 
-      - name: Restore .env and check TG_BOOKWORM_SESSION secret
+      - name: Restore .env and check TG_STRING_SESSION_4 secret
         env:
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
-          TG_BOOKWORM_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
+          TG_STRING_SESSION_4: ${{ secrets.TG_STRING_SESSION_4 }}
         run: |
           if [ -z "$DOTENV_B64" ]; then
             echo "ERROR: DOTENV_B64 secret is missing!"
             exit 1
           fi
-          if [ -z "$TG_BOOKWORM_SESSION" ]; then
-            echo "ERROR: TG_BOOKWORM_SESSION secret is missing!"
+          if [ -z "$TG_STRING_SESSION_4" ]; then
+            echo "ERROR: TG_STRING_SESSION_4 secret is missing!"
             exit 1
           fi
-          echo "Secrets OK (DOTENV_B64 len=${#DOTENV_B64}, TG_BOOKWORM_SESSION len=${#TG_BOOKWORM_SESSION})"
+          echo "Secrets OK (DOTENV_B64 len=${#DOTENV_B64}, TG_STRING_SESSION_4 len=${#TG_STRING_SESSION_4})"
           echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
 
       - name: Restore state cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            parmar_dec_state.json
-            UPLOAD_REPORT_PARMAR_DEC_VIDEOS.md
-            PDF_LINKS_PARMAR_DEC.md
-          key: parmar-dec-state-${{ github.run_id }}
+            parmar_upload_state.json
+            UPLOAD_REPORT_PARMAR_VIDEOS.md
+            PDF_LINKS_PARMAR.md
+          key: parmar-state-${{ github.run_id }}
           restore-keys: |
-            parmar-dec-state-
+            parmar-state-
 
-      - name: Run 9 Dec & 12-13 Dec Pipeline
+      - name: Run Parmar Pipeline (from Stutosed backup)
         env:
-          TG_BOOKWORM_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
+          TG_STRING_SESSION_4: ${{ secrets.TG_STRING_SESSION_4 }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
-          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_TOPIC_IDS: ${{ github.event.inputs.topic_ids }}
         run: |
           MODE="${INPUT_MODE:-both}"
-          CH="${INPUT_CHANNEL:-all}"
+          EXTRA=""
+          if [ -n "$INPUT_TOPIC_IDS" ]; then
+            EXTRA="--topic-ids $INPUT_TOPIC_IDS"
+          fi
           python -u tg_parmar_pipeline.py \
             --mode "$MODE" \
-            --channel "$CH" \
-            --download-dir "./parmar_dec_dl" \
-            --skip-catbox
+            --download-dir "./parmar_dl" \
+            --skip-catbox \
+            $EXTRA
 
       - name: Save state cache
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
-            parmar_dec_state.json
-            UPLOAD_REPORT_PARMAR_DEC_VIDEOS.md
-            PDF_LINKS_PARMAR_DEC.md
-          key: parmar-dec-state-${{ github.run_id }}
+            parmar_upload_state.json
+            UPLOAD_REPORT_PARMAR_VIDEOS.md
+            PDF_LINKS_PARMAR.md
+          key: parmar-state-${{ github.run_id }}
 
       - name: Upload Reports & Logs Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: parmar-dec-report-${{ github.run_number }}
+          name: parmar-report-${{ github.run_number }}
           path: |
-            UPLOAD_REPORT_PARMAR_DEC_VIDEOS.md
-            PDF_LINKS_PARMAR_DEC.md
-            parmar_dec_state.json
+            UPLOAD_REPORT_PARMAR_VIDEOS.md
+            PDF_LINKS_PARMAR.md
+            parmar_upload_state.json
             logs/
           if-no-files-found: ignore

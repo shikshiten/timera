@@ -1,13 +1,15 @@
-"""Uploader for '9 Dec' and '12-13 Dec (12-19)' channels via @Bookwormislie.
+"""Topic-by-topic uploader for the 8 '9 Dec' & '12-13 Dec' Parmar topics in Stutosed backup.
+
+Reads from Stutosed backup (-1005905232045) using the new account TG_STRING_SESSION_4
+(J @shikshitens) so @Bookwormislie's speed-limited main account is NOT used.
 
 Uploads:
   - Videos -> Byse.sx + Vidara + Archive.org (+ Catbox locally without --skip-catbox)
   - PDFs   -> Archive.org (+ Catbox locally without --skip-catbox)
 
-Uses TG_BOOKWORM_SESSION (or local tg_uploader.session). Auto-deletes every file
-right after upload and generates full clickable Markdown link reports:
-  - UPLOAD_REPORT_PARMAR_DEC_VIDEOS.md
-  - PDF_LINKS_PARMAR_DEC.md
+Auto-deletes every file right after upload and saves full clickable Markdown link lists:
+  - UPLOAD_REPORT_PARMAR_VIDEOS.md
+  - PDF_LINKS_PARMAR.md
 """
 
 from __future__ import annotations
@@ -39,11 +41,18 @@ from tg_quant_pipeline import _download_tg_video
 from vidara_client import VidaraClient
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_SESSION = "tg_uploader.session"
+DEFAULT_CHAT_ID = -1005905232045  # Stutosed backup
+DEFAULT_SESSION = "tg_uploader_4.session"
 
-PARMAR_CHANNELS: list[tuple[int, str, str]] = [
-    (-1005766254396, "9 Dec", "parmar-9-dec-2026"),
-    (-1005628601357, "12-13 Dec (12-19)", "parmar-12-13-dec-2026"),
+PARMAR_TOPICS: list[tuple[int, str, str]] = [
+    (3, "Parmar's Maths Toppers Batch", "parmar-maths-toppers-2026"),
+    (534, "Parmar's English Toppers Batch", "parmar-english-toppers-2026"),
+    (934, "Parmar's Reasoning Toppers Batch", "parmar-reasoning-toppers-2026"),
+    (1234, "Parmar's GK 5.0 Toppers Batch", "parmar-gk5-toppers-2026"),
+    (1559, "Parmar English SSC CGL Mains 2026", "parmar-english-mains-2026"),
+    (2107, "Parmar Reasoning SSC CGL Mains 2026", "parmar-reasoning-mains-2026"),
+    (2354, "Parmar Maths SSC CGL Mains 2026", "parmar-maths-mains-2026"),
+    (2693, "Parmar GK SSC CGL Mains 2026", "parmar-gk-mains-2026"),
 ]
 
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v")
@@ -183,7 +192,7 @@ async def _fetch_vidara_titles(session: aiohttp.ClientSession, vidara: VidaraCli
 
 def _write_video_report(report_path: Path, state: dict) -> None:
     lines = [
-        "# Parmar Batches — Video Links (Byse.sx + Vidara + Archive.org + Catbox)",
+        "# Parmar (9 Dec & 12-13 Dec) — Video Links (Byse.sx + Vidara + Archive.org + Catbox)",
         "",
         "| # | Topic | Lecture | Byse.sx | Vidara | Archive.org | Catbox |",
         "|---:|---|---|---|---|---|---|",
@@ -206,7 +215,7 @@ def _write_video_report(report_path: Path, state: dict) -> None:
 
 def _write_pdf_report(report_path: Path, state: dict) -> None:
     lines = [
-        "# Parmar Batches — PDF Links (Archive.org + Catbox)",
+        "# Parmar (9 Dec & 12-13 Dec) — PDF Links (Archive.org + Catbox)",
         "",
         "| # | Topic | Title | Size | Archive.org | Catbox |",
         "|---:|---|---|---:|---|---|",
@@ -226,15 +235,16 @@ def _write_pdf_report(report_path: Path, state: dict) -> None:
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Upload '9 Dec' and '12-13 Dec (12-19)' via @Bookwormislie.")
+    p = argparse.ArgumentParser(description="Upload 8 exact 9/12-13 Dec Parmar topics from Stutosed backup.")
+    p.add_argument("--chat-id", type=int, default=DEFAULT_CHAT_ID)
     p.add_argument("--session", default=DEFAULT_SESSION)
-    p.add_argument("--download-dir", default=str(BASE_DIR / "parmar_dec_dl"))
+    p.add_argument("--download-dir", default=str(BASE_DIR / "parmar_dl"))
     p.add_argument("--mode", choices=["both", "pdfs_only", "videos_only"], default="both")
-    p.add_argument("--channel", choices=["all", "9dec", "12dec"], default="all")
+    p.add_argument("--topic-ids", default="", help="Comma-separated topic IDs (empty = all 8 exact topics)")
     p.add_argument("--skip-catbox", action="store_true", help="Skip Catbox (useful when GitHub IP gets HTTP 412)")
-    p.add_argument("--state-file", default=str(BASE_DIR / "parmar_dec_state.json"))
-    p.add_argument("--video-report", default=str(BASE_DIR / "UPLOAD_REPORT_PARMAR_DEC_VIDEOS.md"))
-    p.add_argument("--pdf-report", default=str(BASE_DIR / "PDF_LINKS_PARMAR_DEC.md"))
+    p.add_argument("--state-file", default=str(BASE_DIR / "parmar_upload_state.json"))
+    p.add_argument("--video-report", default=str(BASE_DIR / "UPLOAD_REPORT_PARMAR_VIDEOS.md"))
+    p.add_argument("--pdf-report", default=str(BASE_DIR / "PDF_LINKS_PARMAR.md"))
     return p.parse_args(argv)
 
 
@@ -243,7 +253,7 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
     log_dir = BASE_DIR / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     logger, log_path = setup_logging(log_dir)
-    logger.info("Parmar Pipeline started | Mode=%s | Log=%s", args.mode, log_path)
+    logger.info("Parmar Pipeline (Stutosed backup @shikshitens) | Mode=%s | Log=%s", args.mode, log_path)
 
     api_id = int(os.getenv("TG_API_ID", "0").strip() or "0")
     api_hash = os.getenv("TG_API_HASH", "").strip()
@@ -251,7 +261,7 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
         logger.error("TG_API_ID / TG_API_HASH missing in .env")
         return 1
 
-    string_sess = os.getenv("TG_BOOKWORM_SESSION", "").strip()
+    string_sess = os.getenv("TG_STRING_SESSION_4", "").strip()
     sess_file = Path(args.session)
     if not sess_file.is_absolute():
         sess_file = BASE_DIR / sess_file
@@ -262,7 +272,8 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
 
     await tg.start()
     me = await tg.get_me()
-    logger.info("Connected as @%s (id=%s)", getattr(me, "username", None) or me.first_name, me.id)
+    entity = await tg.get_entity(args.chat_id)
+    logger.info("Connected as @%s (id=%s) -> '%s'", getattr(me, "username", None) or me.first_name, me.id, getattr(entity, "title", args.chat_id))
 
     byse = ByseClient(os.getenv("BYSE_API_KEY", ""), logger=logger)
     vidara = VidaraClient(os.getenv("VIDARA_API_KEY", ""), logger=logger)
@@ -278,30 +289,24 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
     vid_report = Path(args.video_report)
     pdf_report = Path(args.pdf_report)
 
-    if args.channel == "9dec":
-        selected = [PARMAR_CHANNELS[0]]
-    elif args.channel == "12dec":
-        selected = [PARMAR_CHANNELS[1]]
-    else:
-        selected = list(PARMAR_CHANNELS)
-    logger.info("Selected %d channel(s).", len(selected))
+    id_filter = {int(x.strip()) for x in args.topic_ids.split(",") if x.strip().isdigit()}
+    selected = [t for t in PARMAR_TOPICS if not id_filter or t[0] in id_filter]
+    logger.info("Selected %d Parmar topic(s).", len(selected))
 
     async with aiohttp.ClientSession() as http:
         for t_idx, (tid, tname, bucket_slug) in enumerate(selected, start=1):
-            entity = await tg.get_entity(tid)
             archive_vid = ArchiveOrgClient(archive_key, archive_secret, video_bucket=f"{bucket_slug}-videos", pdf_bucket=f"{bucket_slug}-pdfs", logger=logger)
             videos: list = []
             pdfs: list = []
-            async for m in tg.iter_messages(entity, reverse=True):
+            async for m in tg.iter_messages(entity, reply_to=tid, reverse=True):
                 kind = _classify_msg(m)
                 if kind == "video":
                     videos.append(m)
                 elif kind == "pdf":
                     pdfs.append(m)
 
-            logger.info("[%d/%d] CHANNEL '%s' (%s) | Videos=%d | PDFs=%d", t_idx, len(selected), tname, tid, len(videos), len(pdfs))
+            logger.info("[%d/%d] TOPIC '%s' | Videos=%d | PDFs=%d", t_idx, len(selected), tname, len(videos), len(pdfs))
 
-            # --- PDFs first (small & fast) ---
             if args.mode in ("both", "pdfs_only") and pdfs:
                 for p_idx, msg in enumerate(pdfs, start=1):
                     fname = _safe_filename(_extract_doc_name(msg, msg.id), msg.id, p_idx, ".pdf")
@@ -348,7 +353,6 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
                     finally:
                         dest.unlink(missing_ok=True)
 
-            # --- Videos next ---
             if args.mode in ("both", "videos_only") and videos:
                 byse_existing = await _fetch_byse_titles(http, byse, tname)
                 vidara_existing = await _fetch_vidara_titles(http, vidara, tname)
