@@ -31,11 +31,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install ffmpeg and Python dependencies
+      - name: Install Python dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
           pip install -q -r requirements_kaggle.txt
+          pip install -q --upgrade telethon
 
       - name: Restore .env and check TG_STRING_SESSION_3 secret
         env:
