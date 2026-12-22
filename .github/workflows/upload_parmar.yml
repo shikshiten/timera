@@ -1,0 +1,109 @@
+name: Upload Parmar Batches (Byse + Vidara + Archive)
+
+on:
+  schedule:
+    - cron: "0 3,9,15,21 * * *" # Auto-runs every 6 hours UTC (offset from Made Easy)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "both, videos_only, or pdfs_only"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - pdfs_only
+          - videos_only
+      topic_ids:
+        description: "Comma-separated topic IDs (empty = all 8 Parmar topics)"
+        required: false
+        default: ""
+
+concurrency:
+  group: upload-parmar
+  cancel-in-progress: false
+
+jobs:
+  upload-parmar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -r requirements_kaggle.txt
+
+      - name: Restore .env and check TG_STRING_SESSION_4 secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+          TG_STRING_SESSION_4: ${{ secrets.TG_STRING_SESSION_4 }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing!"
+            exit 1
+          fi
+          if [ -z "$TG_STRING_SESSION_4" ]; then
+            echo "ERROR: TG_STRING_SESSION_4 secret is missing!"
+            exit 1
+          fi
+          echo "Secrets OK (DOTENV_B64 len=${#DOTENV_B64}, TG_STRING_SESSION_4 len=${#TG_STRING_SESSION_4})"
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Restore Parmar state cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            parmar_upload_state.json
+            UPLOAD_REPORT_PARMAR_VIDEOS.md
+            PDF_LINKS_PARMAR.md
+          key: parmar-state-${{ github.run_id }}
+          restore-keys: |
+            parmar-state-
+
+      - name: Run Parmar Pipeline
+        env:
+          TG_STRING_SESSION_4: ${{ secrets.TG_STRING_SESSION_4 }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_TOPIC_IDS: ${{ github.event.inputs.topic_ids }}
+        run: |
+          MODE="${INPUT_MODE:-both}"
+          EXTRA=""
+          if [ -n "$INPUT_TOPIC_IDS" ]; then
+            EXTRA="--topic-ids $INPUT_TOPIC_IDS"
+          fi
+          python -u tg_parmar_pipeline.py \
+            --mode "$MODE" \
+            --download-dir "./parmar_dl" \
+            --skip-catbox \
+            $EXTRA
+
+      - name: Save Parmar state cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            parmar_upload_state.json
+            UPLOAD_REPORT_PARMAR_VIDEOS.md
+            PDF_LINKS_PARMAR.md
+          key: parmar-state-${{ github.run_id }}
+
+      - name: Upload Reports & Logs Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parmar-report-${{ github.run_number }}
+          path: |
+            UPLOAD_REPORT_PARMAR_VIDEOS.md
+            PDF_LINKS_PARMAR.md
+            parmar_upload_state.json
+            logs/
+          if-no-files-found: ignore
