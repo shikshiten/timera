@@ -15,9 +15,9 @@ on:
           - pdfs_only
           - videos_only
       topic_ids:
-        description: "Comma-separated topic IDs (empty = all 8 exact 9/12-13 Dec topics)"
+        description: "Comma-separated topic IDs (default = 1234,2693 GK batches only)"
         required: false
-        default: ""
+        default: "1234,2693"
 
 concurrency:
   group: upload-parmar
@@ -69,22 +69,19 @@ jobs:
           restore-keys: |
             parmar-state-
 
-      - name: Run Parmar Pipeline (from Stutosed backup)
+      - name: Run Parmar Pipeline (GK Batches First)
         env:
           TG_STRING_SESSION_4: ${{ secrets.TG_STRING_SESSION_4 }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
           INPUT_TOPIC_IDS: ${{ github.event.inputs.topic_ids }}
         run: |
           MODE="${INPUT_MODE:-both}"
-          EXTRA=""
-          if [ -n "$INPUT_TOPIC_IDS" ]; then
-            EXTRA="--topic-ids $INPUT_TOPIC_IDS"
-          fi
+          TOPICS="${INPUT_TOPIC_IDS:-1234,2693}"
           python -u tg_parmar_pipeline.py \
             --mode "$MODE" \
             --download-dir "./parmar_dl" \
             --skip-catbox \
-            $EXTRA
+            --topic-ids "$TOPICS"
 
       - name: Save state cache
         if: always()
