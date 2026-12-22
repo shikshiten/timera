@@ -96,11 +96,15 @@ def _to_plain_ascii_text(s: str) -> str:
 def _extract_doc_name(msg: object, msg_id: int) -> str:
     cap_raw = (getattr(msg, "message", "") or "").strip()
     cap = _to_plain_ascii_text(cap_raw)
-    m = re.search(r"title\s*:\s*(.+)", cap, re.I)
-    if m:
-        title_line = m.group(1).splitlines()[0].strip()
+    m_title = re.search(r"title\s*:\s*(.+)", cap, re.I)
+    m_topic = re.search(r"topic\s*:\s*(.+)", cap, re.I)
+    topic_line = m_topic.group(1).splitlines()[0].strip() if m_topic else ""
+    if m_title:
+        title_line = m_title.group(1).splitlines()[0].strip()
         if title_line:
-            return title_line[:110]
+            if topic_line and topic_line.lower() not in title_line.lower():
+                return f"{topic_line} - {title_line}"[:120]
+            return title_line[:120]
 
     doc = getattr(msg, "document", None)
     for attr in getattr(doc, "attributes", []) or []:
