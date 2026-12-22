@@ -104,6 +104,20 @@ class ArchiveOrgClient:
         if title:
             headers["x-archive-meta-title"] = re.sub(r"[^\x20-\x7e]", "", title)[:120]
 
+        if is_video:
+            curl_bin = shutil.which("curl")
+            if curl_bin:
+                return await self._upload_via_curl(
+                    curl_bin=curl_bin,
+                    file_path=file_path,
+                    file_size=file_size,
+                    put_url=put_url,
+                    download_url=download_url,
+                    headers=headers,
+                    max_retries=max_retries,
+                    progress_cb=progress_cb,
+                )
+
         last_err = "Unknown Archive.org error"
         timeout_total = 7200 if is_video else 600
         chunk_sz = VIDEO_CHUNK_SIZE if is_video else PDF_CHUNK_SIZE
@@ -127,7 +141,8 @@ class ArchiveOrgClient:
                             progress_cb(sent, file_size)
                         yield chunk
 
-            timeout = aiohttp.ClientTimeout(total=timeout_total, sock_connect=25, sock_read=60)
+            read_timeout = 600 if is_video else 180
+            timeout = aiohttp.ClientTimeout(total=timeout_total, sock_connect=30, sock_read=read_timeout)
             own_session = session is None
             active_session = session or aiohttp.ClientSession(timeout=timeout)
 
