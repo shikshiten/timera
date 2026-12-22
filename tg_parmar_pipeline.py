@@ -20,6 +20,7 @@ import html
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -79,14 +80,37 @@ def _safe_filename(raw: str, msg_id: int, idx: int, default_ext: str) -> str:
     return cleaned
 
 
+_SMALL_CAPS_MAP = str.maketrans({
+    "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ɢ": "g",
+    "ʜ": "h", "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n",
+    "ᴏ": "o", "ᴘ": "p", "ǫ": "q", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u",
+    "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
+})
+
+
+def _to_plain_ascii_text(s: str) -> str:
+    s = unicodedata.normalize("NFKC", str(s or ""))
+    return s.translate(_SMALL_CAPS_MAP).strip()
+
+
 def _extract_doc_name(msg: object, msg_id: int) -> str:
+    cap_raw = (getattr(msg, "message", "") or "").strip()
+    cap = _to_plain_ascii_text(cap_raw)
+    m = re.search(r"title\s*:\s*(.+)", cap, re.I)
+    if m:
+        title_line = m.group(1).splitlines()[0].strip()
+        if title_line:
+            return title_line[:110]
+
     doc = getattr(msg, "document", None)
     for attr in getattr(doc, "attributes", []) or []:
         if hasattr(attr, "file_name") and attr.file_name:
-            return str(attr.file_name).strip()
-    cap = (getattr(msg, "message", "") or "").strip().splitlines()
+            fn = str(attr.file_name).strip()
+            if fn.lower() not in ("output.mp4", "video.mp4", "file.mp4", "output.mkv", "video.mkv"):
+                return fn
+
     if cap:
-        return cap[0][:100].strip()
+        return cap.splitlines()[0][:100].strip()
     return f"file_{msg_id}"
 
 

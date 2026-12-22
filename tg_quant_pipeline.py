@@ -110,7 +110,11 @@ async def _download_tg_video(
                 except Exception as exc:
                     logger.debug("FastTelethon download skipped (%s); using standard download.", exc)
 
-            await client.download_media(msg, file=str(part_path), progress_callback=prog_cb)
+            doc_media = getattr(msg, "document", None)
+            if doc_media is not None:
+                await client.download_file(doc_media, file=str(part_path), progress_callback=prog_cb)
+            else:
+                await client.download_media(msg, file=str(part_path), progress_callback=prog_cb)
             part_path.replace(dest_path)
             return dest_path
         except (Exception, asyncio.CancelledError) as exc:
