@@ -76,7 +76,7 @@ async def _download_tg_video(
 
     def prog_cb(current: int, total: int) -> None:
         nonlocal last_pct
-        if total <= 0:
+        if not total or total <= 0:
             return
         pct = int(current * 100 / total)
         if pct >= last_pct + step_pct or current >= total:
@@ -112,7 +112,12 @@ async def _download_tg_video(
 
             doc_media = getattr(msg, "document", None)
             if doc_media is not None:
-                await client.download_file(doc_media, file=str(part_path), progress_callback=prog_cb)
+                await client.download_file(
+                    doc_media,
+                    file=str(part_path),
+                    file_size=getattr(doc_media, "size", None),
+                    progress_callback=prog_cb,
+                )
             else:
                 await client.download_media(msg, file=str(part_path), progress_callback=prog_cb)
             part_path.replace(dest_path)
