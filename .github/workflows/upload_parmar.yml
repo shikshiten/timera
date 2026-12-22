@@ -15,9 +15,9 @@ on:
           - pdfs_only
           - videos_only
       topic_ids:
-        description: "Comma-separated topic IDs (default = 1234,2693 GK batches only)"
+        description: "Comma-separated topic IDs (default = 1234 Parmar's GK 5.0 Toppers Batch only)"
         required: false
-        default: "1234,2693"
+        default: "1234"
 
 concurrency:
   group: upload-parmar
@@ -76,7 +76,7 @@ jobs:
           INPUT_TOPIC_IDS: ${{ github.event.inputs.topic_ids }}
         run: |
           MODE="${INPUT_MODE:-both}"
-          TOPICS="${INPUT_TOPIC_IDS:-1234,2693}"
+          TOPICS="${INPUT_TOPIC_IDS:-1234}"
           python -u tg_parmar_pipeline.py \
             --mode "$MODE" \
             --download-dir "./parmar_dl" \
