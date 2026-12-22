@@ -1,0 +1,70 @@
+name: Upload Made Easy Electronic (Remaining)
+
+on:
+  workflow_dispatch:
+    inputs:
+      topics:
+        description: "Comma-separated topics (default = all 23 remaining)"
+        required: false
+        default: "Engineering mathematics,Analog electronics,Measurement,EMT,Digital electronics,Material science,Ethics,ICT,COA,Engineering drawing,Project management,Energy and environment,Standard and quantity,Signals and systems,Network Theory,Control system,EDC,Computer Architecture,Gs,Reasoning & Aptitude,General English,General science,Communication system"
+      folder_prefix:
+        description: "Folder prefix on Byse.sx & Vidara"
+        required: false
+        default: "Made Easy - "
+
+jobs:
+  upload-madeeasy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -r requirements_kaggle.txt
+
+      - name: Restore .env and check TG_STRING_SESSION_3 secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+          TG_STRING_SESSION_3: ${{ secrets.TG_STRING_SESSION_3 }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
+            exit 1
+          fi
+          if [ -z "$TG_STRING_SESSION_3" ]; then
+            echo "ERROR: TG_STRING_SESSION_3 secret is missing or empty!"
+            exit 1
+          fi
+          echo "Secrets OK (DOTENV_B64 len=${#DOTENV_B64}, TG_STRING_SESSION_3 len=${#TG_STRING_SESSION_3})"
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Upload Made Easy Remaining Topics (Byse.sx + Vidara)
+        env:
+          TG_STRING_SESSION_3: ${{ secrets.TG_STRING_SESSION_3 }}
+        run: |
+          python -u tg_madeeasy_kaggle_pipeline.py \
+            --download-dir "./madeeasy_dl" \
+            --folder-prefix "${{ github.event.inputs.folder_prefix }}" \
+            --topics "${{ github.event.inputs.topics }}" \
+            --state-file "./madeeasy_state_all.json" \
+            --report-file "./UPLOAD_REPORT_MADEEASY_ALL.md"
+
+      - name: Upload Report & Logs Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: madeeasy-report-${{ github.run_number }}
+          path: |
+            UPLOAD_REPORT_MADEEASY_ALL.md
+            madeeasy_state_all.json
+            logs/
+          if-no-files-found: ignore
