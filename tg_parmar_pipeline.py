@@ -179,6 +179,27 @@ def _save_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+async def _fetch_archive_keys(session: aiohttp.ClientSession, bucket: str) -> set[str]:
+    keys: set[str] = set()
+    if not bucket:
+        return keys
+    try:
+        async with session.get(
+            f"https://archive.org/metadata/{bucket}",
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as resp:
+            if resp.status != 200:
+                return keys
+            data = json.loads(await resp.text())
+            for f in data.get("files") or []:
+                nm = str(f.get("name") or "").strip().lstrip("/")
+                if nm:
+                    keys.add(nm)
+    except Exception:
+        pass
+    return keys
+
+
 async def _fetch_byse_titles(session: aiohttp.ClientSession, byse: ByseClient, folder_name: str) -> set[str]:
     titles: set[str] = set()
     if not byse.is_configured:
@@ -424,16 +445,21 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
             if args.mode in ("both", "videos_only") and videos:
                 byse_existing = await _fetch_byse_titles(http, byse, tname)
                 vidara_existing = await _fetch_vidara_titles(http, vidara, tname)
-                logger.info("  Synced '%s' -> Byse=%d, Vidara=%d", tname, len(byse_existing), len(vidara_existing))
+                archive_existing = await _fetch_archive_keys(http, archive_vid.video_bucket)
+                logger.info(
+                    "  Synced '%s' -> Byse=%d, Vidara=%d, Archive=%d",
+                    tname, len(byse_existing), len(vidara_existing), len(archive_existing),
+                )
 
                 for v_idx, msg in enumerate(videos, start=1):
                     fname = _safe_filename(_extract_doc_name(msg, msg.id), msg.id, v_idx, ".mp4")
                     key = f"vid:{tid}:{msg.id}"
                     norm = _norm_title(fname)
+                    arch_clean_key = re.sub(r"[^A-Za-z0-9._/\-]", "_", f"{bucket_slug}/{fname}").lstrip("/")
                     rec = state.get(key) or {"topic": tname, "title": Path(fname).stem, "msg_id": msg.id}
                     need_byse = byse.is_configured and not (rec.get("byse_url") or norm in byse_existing)
                     need_vidara = vidara.is_configured and not (rec.get("vidara_url") or norm in vidara_existing)
-                    need_arch = archive_vid.is_configured and not rec.get("archive_url")
+                    need_arch = archive_vid.is_configured and not (rec.get("archive_url") or arch_clean_key in archive_existing)
                     need_cb = (not args.skip_catbox) and catbox.is_configured and not rec.get("catbox_urls")
                     if not (need_byse or need_vidara or need_arch or need_cb):
                         logger.info("  [SKIP VID %d/%d] %s", v_idx, len(videos), fname)
