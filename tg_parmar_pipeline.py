@@ -353,6 +353,17 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
                                 title=rec["title"],
                                 session=http,
                             )
+                            if (not ok_a) and err_a and ("BadContent" in err_a or "Syntax error" in err_a or "HTTP 400" in err_a):
+                                logger.info("  Retrying PDF on Archive.org as raw data (%s)...", fname)
+                                ok_a, url_a, err_a = await archive_vid.upload_file(
+                                    dest,
+                                    f"{bucket_slug}/{fname}",
+                                    is_video=False,
+                                    title=rec["title"],
+                                    content_type="application/octet-stream",
+                                    archive_mediatype="data",
+                                    session=http,
+                                )
                             if ok_a and url_a:
                                 rec["archive_url"] = url_a
                             else:
