@@ -20,6 +20,7 @@ import html
 import json
 import os
 import re
+import shutil
 import unicodedata
 from pathlib import Path
 from typing import Optional
@@ -144,6 +145,34 @@ def _load_json(path: Path) -> dict:
         except Exception:
             pass
     return {}
+
+
+def _prune_download_cache(dl_root: Path, logger, max_used_pct: float = 55.0, resume_pct: float = 50.0) -> None:
+    """Keep downloaded videos until disk hits max_used_pct, then evict oldest files down to resume_pct."""
+    try:
+        usage = shutil.disk_usage(dl_root)
+        used_pct = (usage.used / usage.total) * 100.0 if usage.total > 0 else 0.0
+        if used_pct < max_used_pct:
+            return
+        files = sorted(
+            (p for p in dl_root.iterdir() if p.is_file() and not p.name.endswith(".part")),
+            key=lambda p: p.stat().st_mtime,
+        )
+        deleted = 0
+        for fp in files:
+            try:
+                fp.unlink(missing_ok=True)
+                deleted += 1
+            except Exception:
+                pass
+            usage = shutil.disk_usage(dl_root)
+            used_pct = (usage.used / usage.total) * 100.0 if usage.total > 0 else 0.0
+            if used_pct <= resume_pct:
+                break
+        if deleted:
+            logger.info("Disk cache pruned: deleted %d oldest file(s) (disk used=%.1f%%)", deleted, used_pct)
+    except Exception as exc:
+        logger.warning("Disk cache prune check failed: %s", exc)
 
 
 def _save_json(path: Path, data: dict) -> None:
@@ -411,10 +440,14 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
                         continue
 
                     size = int(getattr(getattr(msg, "document", None), "size", 0) or 0)
-                    logger.info("  [VID %d/%d] Downloading %s (%s)", v_idx, len(videos), fname, format_bytes(size))
                     dest = dl_root / fname
                     try:
-                        await _download_tg_video(tg, msg, dest, logger)
+                        if dest.exists() and size > 0 and dest.stat().st_size == size:
+                            logger.info("  [VID %d/%d] Reusing cached %s (%s)", v_idx, len(videos), fname, format_bytes(size))
+                        else:
+                            _prune_download_cache(dl_root, logger)
+                            logger.info("  [VID %d/%d] Downloading %s (%s)", v_idx, len(videos), fname, format_bytes(size))
+                            await _download_tg_video(tg, msg, dest, logger)
                         lec = LocalLecture(
                             path=dest,
                             filename=fname,
@@ -477,7 +510,7 @@ async def run_parmar_pipeline(args: argparse.Namespace) -> int:
                     except Exception as exc:
                         logger.error("  VID error (%s): %s", fname, exc)
                     finally:
-                        dest.unlink(missing_ok=True)
+                        _prune_download_cache(dl_root, logger)
 
     await tg.disconnect()
     _write_pdf_report(pdf_report, state)
