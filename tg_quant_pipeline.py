@@ -123,6 +123,18 @@ async def _download_tg_video(
             part_path.replace(dest_path)
             return dest_path
         except (Exception, asyncio.CancelledError) as exc:
+            err_txt = str(exc).lower()
+            if "file reference has expired" in err_txt or exc.__class__.__name__ == "FileReferenceExpiredError":
+                try:
+                    chat_ref = getattr(msg, "chat_id", None) or getattr(msg, "peer_id", None)
+                    msg_id = getattr(msg, "id", None)
+                    if chat_ref is not None and msg_id is not None:
+                        fresh = await client.get_messages(chat_ref, ids=msg_id)
+                        if fresh is not None and getattr(fresh, "document", None) is not None:
+                            msg = fresh
+                            logger.info("Refreshed expired Telegram file_reference for %s (msg #%s)", dest_path.name, msg_id)
+                except Exception as ref_exc:
+                    logger.warning("Could not refresh file_reference for %s: %s", dest_path.name, ref_exc)
             if attempt >= 3:
                 raise RuntimeError(f"Telegram download failed after 3 attempts: {exc}") from exc
             logger.warning("Telegram download interrupted (%s); retrying (%d/3)...", exc.__class__.__name__, attempt)
