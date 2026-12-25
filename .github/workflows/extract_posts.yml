@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       batch_name:
-        description: "Batch / folder name (captions + Byse/Vidara/Abyss/Archive folder)"
+        description: "Batch / folder name (captions + Byse/Vidara/Abyss/Archive/Pone folder)"
         required: true
         default: "extracts"
         type: string
@@ -92,7 +92,7 @@ jobs:
           ARGS=(--batch-name "$EXTRACT_BATCH_NAME" --report reports/last_run.md --time-budget-minutes "${TIME_BUDGET_MINUTES:-300}")
           if [ "${DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "${FORCE:-false}" = "true" ]; then ARGS+=(--force); fi
-          if [ "${UPLOAD_MODE:-all}" = "sanumo_only" ]; then ARGS+=(--skip-byse --skip-vidara --skip-abyss --skip-archive --skip-catbox); fi
+          if [ "${UPLOAD_MODE:-all}" = "sanumo_only" ]; then ARGS+=(--skip-byse --skip-vidara --skip-abyss --skip-archive --skip-pone); fi
           python -u extract_upload_pipeline.py "${ARGS[@]}"
 
       - name: Commit encrypted state

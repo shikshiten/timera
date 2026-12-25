@@ -42,9 +42,10 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
 | Media | Destinations |
 |---|---|
 | **Video** | **Sanumo Base** (`-1002621281153`) + **Byse.sx** + **Vidara** + **Abyss** |
-| **Non-video** (PDF / document / photo / audio) | **Sanumo Base** + **Internet Archive** + **Catbox** |
+| **Non-video** (PDF / document / photo / audio) | **Sanumo Base** + **Internet Archive** + **Pone.rs** |
 | Text-only / no media | Skipped (`skipped_no_media`) |
 
+- **Pone.rs instead of Catbox for non-video**: Catbox is blocked from GitHub Actions runners (`HTTP 412`), while Pone.rs (`POST https://pone.rs/upload`, `files[]`) works from runners, needs no API key, and allows files up to 1 GiB (larger files are marked skipped).
 - **@Filetosed_bot is not used** — no link generation/forwarding; files are only added to Sanumo Base.
 - Temp files stay on the runner's ephemeral disk and are deleted right after upload.
 - Progress is stored in two places:
@@ -73,7 +74,7 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
 python extract_upload_pipeline.py --specs "https://t.me/c/1234567890/100-110" --batch-name "Test Batch" --dry-run
 ```
 
-Flags: `--specs-file`, `--state-file`, `--state-plain` (local/private only), `--force`, `--report`, `--tmp-dir`, `--time-budget-minutes`, `--skip-telegram/--skip-byse/--skip-vidara/--skip-abyss/--skip-archive/--skip-catbox`, `--no-telegram-state`.
+Flags: `--specs-file`, `--state-file`, `--state-plain` (local/private only), `--force`, `--report`, `--tmp-dir`, `--time-budget-minutes`, `--skip-telegram/--skip-byse/--skip-vidara/--skip-abyss/--skip-archive/--skip-pone`, `--no-telegram-state`.
 
 Tests:
 

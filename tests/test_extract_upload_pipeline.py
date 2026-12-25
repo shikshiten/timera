@@ -32,6 +32,7 @@ from extract_upload_pipeline import (
     target_is_complete_for_enabled,
 )
 from abyss_client import UploadResult
+from pone_client import PoneClient, parse_pone_upload_response
 from sanumo_base_client import build_media_attributes
 
 
@@ -106,13 +107,56 @@ class TestParseSpecs(unittest.TestCase):
 
 class TestMediaAndDestinations(unittest.TestCase):
     def test_required_destinations(self) -> None:
-        enabled = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "catbox": True}
+        enabled = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "pone": True}
         self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "byse", "vidara", "abyss"])
-        self.assertEqual(compute_required_destinations(False, enabled), ["telegram", "archive", "catbox"])
+        self.assertEqual(compute_required_destinations(False, enabled), ["telegram", "archive", "pone"])
         enabled["byse"] = False
         self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "vidara", "abyss"])
         enabled["abyss"] = False
         self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "vidara"])
+
+    def test_pone_upload_result_mapping(self) -> None:
+        import asyncio
+
+        class FakePone:
+            async def upload_file(self, path, *, content_type="", session=None):
+                return True, "https://u.pone.rs/abc.pdf", None
+
+        pipeline = object.__new__(ExtractUploadPipeline)
+        pipeline.pone = FakePone()
+        pipeline.http = None
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(b"%PDF-1.4 test")
+            tmp_path = Path(tmp.name)
+        try:
+            res = asyncio.run(
+                pipeline._upload_one(
+                    "pone", tmp_path, {"is_video": False, "mime_type": "application/pdf"}, "cap"
+                )
+            )
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["url"], "https://u.pone.rs/abc.pdf")
+
+    def test_pone_response_parser(self) -> None:
+        ok, url, err = parse_pone_upload_response(
+            200, json.dumps({"success": True, "files": [{"url": "https://u.pone.rs/abc.pdf"}]})
+        )
+        self.assertTrue(ok)
+        self.assertEqual(url, "https://u.pone.rs/abc.pdf")
+        self.assertIsNone(err)
+
+        ok, url, err = parse_pone_upload_response(
+            200, json.dumps({"success": False, "message": "nope"})
+        )
+        self.assertFalse(ok)
+        self.assertIsNone(url)
+        self.assertIn("nope", err or "")
+
+        ok, url, err = parse_pone_upload_response(412, "blocked")
+        self.assertFalse(ok)
+        self.assertIn("412", err or "")
 
     def test_abyss_upload_result_mapping(self) -> None:
         import asyncio
@@ -191,11 +235,11 @@ class TestStateHelpers(unittest.TestCase):
             "size": 10,
             "is_video": False,
             "mime_type": "application/pdf",
-            "required": ["telegram", "archive", "catbox"],
+            "required": ["telegram", "archive", "pone"],
             "uploads": {
                 "telegram": {"ok": True, "url": "https://t.me/c/2621281153/1"},
                 "archive": {"ok": True, "url": "https://archive.org/download/b/x.pdf"},
-                "catbox": {"ok": True, "url": "https://files.catbox.moe/x.pdf"},
+                "pone": {"ok": True, "url": "https://u.pone.rs/x.pdf"},
             },
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
@@ -204,14 +248,31 @@ class TestStateHelpers(unittest.TestCase):
         f = self._done_file()
         self.assertTrue(file_is_complete(f))
         f2 = json.loads(json.dumps(f))
-        del f2["uploads"]["catbox"]
+        del f2["uploads"]["pone"]
         self.assertFalse(file_is_complete(f2))
-        f2["uploads"]["catbox"] = {"ok": False, "skipped": True, "error": "too big"}
+        f2["uploads"]["pone"] = {"ok": False, "skipped": True, "error": "too big"}
         self.assertTrue(file_is_complete(f2))
 
         rec = {"status": "done", "files": {"1": f}}
         self.assertTrue(target_is_complete(rec))
         self.assertTrue(target_is_complete({"status": "skipped_no_media", "files": {}}))
+
+    def test_legacy_catbox_requirement_migrates_to_pone(self) -> None:
+        self.assertEqual(
+            merge_required_destinations(
+                ["telegram", "archive", "catbox"], ["telegram", "archive", "pone"]
+            ),
+            ["telegram", "archive", "pone"],
+        )
+        legacy = self._done_file()
+        legacy["required"] = ["telegram", "archive", "catbox"]
+        legacy["uploads"].pop("pone")
+        legacy["uploads"]["catbox"] = {"ok": True, "url": "https://files.catbox.moe/x.pdf"}
+        migrated_required = merge_required_destinations(
+            legacy["required"], ["telegram", "archive", "pone"]
+        )
+        self.assertEqual(migrated_required, ["telegram", "archive", "pone"])
+        self.assertFalse(file_is_complete({**legacy, "required": migrated_required}))
 
     def test_required_expands_when_more_destinations_enabled(self) -> None:
         self.assertEqual(
@@ -234,8 +295,8 @@ class TestStateHelpers(unittest.TestCase):
                 }
             },
         }
-        only_tg = {"telegram": True, "byse": False, "vidara": False, "abyss": False, "archive": False, "catbox": False}
-        all_on = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "catbox": True}
+        only_tg = {"telegram": True, "byse": False, "vidara": False, "abyss": False, "archive": False, "pone": False}
+        all_on = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "pone": True}
         self.assertTrue(target_is_complete_for_enabled(rec, only_tg))
         self.assertFalse(target_is_complete_for_enabled(rec, all_on))
 
@@ -251,7 +312,7 @@ class TestStateHelpers(unittest.TestCase):
 
         state_b = empty_state()
         partial_file = self._done_file()
-        del partial_file["uploads"]["catbox"]
+        del partial_file["uploads"]["pone"]
         partial_file["updated_at"] = "2026-01-02T00:00:00+00:00"
         state_b["targets"]["-100123:1"] = {
             "key": "-100123:1",
@@ -262,7 +323,7 @@ class TestStateHelpers(unittest.TestCase):
         merged = merge_states(state_a, state_b)
         rec = merged["targets"]["-100123:1"]
         self.assertEqual(rec["status"], "done")
-        self.assertEqual(rec["files"]["1"]["uploads"]["catbox"]["url"], "https://files.catbox.moe/x.pdf")
+        self.assertEqual(rec["files"]["1"]["uploads"]["pone"]["url"], "https://u.pone.rs/x.pdf")
 
     def test_encrypt_decrypt_and_state_file(self) -> None:
         from cryptography.fernet import Fernet

@@ -1,4 +1,4 @@
-name: Temp Net Probe
+name: Temp Pone Client Probe
 
 on:
   workflow_dispatch:
@@ -7,15 +7,35 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe Catbox and Pone from GitHub host
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe PoneClient from GitHub Actions
         run: |
-          echo "hello opencode probe" > /tmp/probe.txt
-          echo "=== CATBOX ==="
-          curl -sS -m 60 -w "\nHTTP:%{http_code}\n" \
-            -F "reqtype=fileupload" \
-            -F "fileToUpload=@/tmp/probe.txt" \
-            https://catbox.moe/user/api.php || true
-          echo "=== PONE ==="
-          curl -sS -m 60 -w "\nHTTP:%{http_code}\n" \
-            -F "files[]=@/tmp/probe.txt" \
-            https://pone.rs/upload || true
+          pip install -q aiohttp
+          python - <<'PY'
+          import asyncio
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, ".")
+          from pone_client import PoneClient
+
+          pdf = Path("/tmp/pone_probe.pdf")
+          pdf.write_bytes(
+              b"%PDF-1.4\n"
+              b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+              b"2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\n"
+              b"trailer<</Root 1 0 R>>\n%%EOF\n"
+          )
+
+          async def main():
+              client = PoneClient()
+              ok, url, err = await client.upload_file(pdf, content_type="application/pdf")
+              print(f"PONE_CLIENT_PROBE ok={ok} url={url} err={err}", flush=True)
+              if not ok:
+                  raise SystemExit(1)
+
+          asyncio.run(main())
+          PY

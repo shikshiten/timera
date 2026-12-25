@@ -6,7 +6,7 @@ Flow (runs on GitHub Actions / Kaggle / any temporary machine):
      restricted channels it is a member of + owns Sanumo Base backup channel).
   3. Download to a temporary folder on the runner (never to your PC), then upload:
        - Video     -> Telegram backup (Sanumo Base) + Byse.sx + Vidara + Abyss
-       - Non-video -> Telegram backup (Sanumo Base) + Internet Archive + Catbox
+       - Non-video -> Telegram backup (Sanumo Base) + Internet Archive + Pone.rs
   4. Delete temp files immediately after upload.
   5. Save progress (per-post, per-destination URLs) BOTH:
        - encrypted state file in the repo (so GitHub keeps it safely)
@@ -40,8 +40,9 @@ from telethon.tl import types
 from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo, PeerChannel
 
 from abyss_client import AbyssClient
-from archive_catbox_client import ArchiveOrgClient, CatboxClient
+from archive_catbox_client import ArchiveOrgClient
 from byse_client import ByseClient
+from pone_client import PoneClient, PONE_SAFE_MAX_BYTES
 from sanumo_base_client import DEFAULT_BACKUP_CHANNEL_ID, SanumoBaseClient
 from vidara_client import VidaraClient
 
@@ -53,7 +54,6 @@ STATE_MARKER = "KETTER_STATE_V1"
 DEFAULT_STATE_FILE = "state/extract_state.enc.json"
 DEFAULT_ARCHIVE_VIDEO_BUCKET = "stutosed-english-lectures"
 DEFAULT_ARCHIVE_PDF_BUCKET = "stutosed-course-pdfs"
-CATBOX_SAFE_MAX_BYTES = 195 * 1024 * 1024  # Catbox hard limit is 200 MB
 
 
 def human_size(n: int) -> str:
@@ -623,7 +623,7 @@ def classify_message_media(msg: Any) -> Optional[dict[str, Any]]:
 
 
 def compute_required_destinations(is_video: bool, enabled: dict[str, bool]) -> list[str]:
-    names = ("telegram", "byse", "vidara", "abyss") if is_video else ("telegram", "archive", "catbox")
+    names = ("telegram", "byse", "vidara", "abyss") if is_video else ("telegram", "archive", "pone")
     return [d for d in names if enabled.get(d, False)]
 
 
@@ -631,9 +631,14 @@ def merge_required_destinations(
     existing: Optional[list[str]], required: list[str], force: bool = False
 ) -> list[str]:
     """Expand stored requirements when more destinations are enabled on a later run."""
+    # Older states used Catbox for non-video files. Migrate that requirement to
+    # Pone.rs, which works from GitHub Actions (Catbox returns HTTP 412 there).
+    def normalize(dests: list[str]) -> list[str]:
+        return ["pone" if d == "catbox" else d for d in dests]
+
     if force or not existing:
-        return list(dict.fromkeys(required))
-    return list(dict.fromkeys([*existing, *required]))
+        return list(dict.fromkeys(normalize(required)))
+    return list(dict.fromkeys([*normalize(existing), *normalize(required)]))
 
 
 def target_is_complete_for_enabled(record: dict[str, Any], enabled: dict[str, bool]) -> bool:
@@ -676,7 +681,7 @@ class ExtractUploadPipeline:
         vidara: Optional[VidaraClient],
         abyss: Optional[AbyssClient],
         archive: Optional[ArchiveOrgClient],
-        catbox: Optional[CatboxClient],
+        pone: Optional[PoneClient],
         http_session: aiohttp.ClientSession,
         tmp_root: Path,
         force: bool = False,
@@ -693,7 +698,7 @@ class ExtractUploadPipeline:
         self.vidara = vidara
         self.abyss = abyss
         self.archive = archive
-        self.catbox = catbox
+        self.pone = pone
         self.http = http_session
         self.tmp_root = tmp_root
         self.force = force
@@ -842,20 +847,20 @@ class ExtractUploadPipeline:
                 )
                 return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Archive upload failed"}
 
-            if dest == "catbox":
-                assert self.catbox is not None
-                if path.stat().st_size > CATBOX_SAFE_MAX_BYTES:
+            if dest == "pone":
+                assert self.pone is not None
+                if path.stat().st_size > PONE_SAFE_MAX_BYTES:
                     return {
                         "ok": False,
                         "skipped": True,
-                        "error": "Catbox 200MB limit se bada file; Catbox skip kiya",
+                        "error": "Pone.rs 1GiB limit se bada file; Pone skip kiya",
                     }
-                ok, url, err = await self.catbox.upload_file(
+                ok, url, err = await self.pone.upload_file(
                     path,
                     content_type=info.get("mime_type") or "application/octet-stream",
                     session=self.http,
                 )
-                return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Catbox upload failed"}
+                return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Pone.rs upload failed"}
 
             return {"ok": False, "error": f"Unknown destination: {dest}"}
         except Exception as exc:
@@ -1214,7 +1219,7 @@ async def run_cli(args: argparse.Namespace) -> int:
         "vidara": not args.skip_vidara,
         "abyss": not args.skip_abyss,
         "archive": not args.skip_archive,
-        "catbox": not args.skip_catbox,
+        "pone": not args.skip_pone,
     }
     if not any(enabled.values()):
         raise ConfigError("Saare destinations skip kiye hue hain.")
@@ -1260,8 +1265,7 @@ async def run_cli(args: argparse.Namespace) -> int:
     if enabled["archive"]:
         _env_required("ARCHIVE_ACCESS_KEY")
         _env_required("ARCHIVE_SECRET_KEY")
-    if enabled["catbox"]:
-        _env_required("CATBOX_USERHASH")
+    # Pone.rs needs no API key/secret (free public endpoint, 1 GiB max).
 
     client = build_client(api_id, api_hash)
     tmp_base = Path(os.getenv("KETTER_TMP_DIR") or tempfile.gettempdir())
@@ -1304,7 +1308,7 @@ async def run_cli(args: argparse.Namespace) -> int:
             if enabled["archive"]
             else None
         )
-        catbox = CatboxClient(userhash=os.getenv("CATBOX_USERHASH", ""), logger=logging.getLogger("catbox")) if enabled["catbox"] else None
+        pone = PoneClient(logger=logging.getLogger("pone")) if enabled["pone"] else None
 
         state_mgr = StateManager(
             client,
@@ -1327,7 +1331,7 @@ async def run_cli(args: argparse.Namespace) -> int:
             vidara=vidara,
             abyss=abyss,
             archive=archive,
-            catbox=catbox,
+            pone=pone,
             http_session=http_session,
             tmp_root=run_tmp,
             force=bool(args.force),
@@ -1392,7 +1396,7 @@ def setup_logging() -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Extract Telegram posts and upload to Telegram backup + Byse + Vidara + Abyss (+ Archive/Catbox).")
+    p = argparse.ArgumentParser(description="Extract Telegram posts and upload to Telegram backup + Byse + Vidara + Abyss (+ Archive/Pone.rs).")
     p.add_argument("--specs", default="", help="Links/ranges separated by spaces/newlines/semicolons")
     p.add_argument("--specs-file", default="", help="File containing links/ranges (one per line)")
     p.add_argument("--batch-name", default="", help="Batch/folder name (captions + Byse/Vidara/Abyss/Archive folder)")
@@ -1409,7 +1413,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-vidara", action="store_true")
     p.add_argument("--skip-abyss", action="store_true")
     p.add_argument("--skip-archive", action="store_true")
-    p.add_argument("--skip-catbox", action="store_true")
+    p.add_argument("--skip-pone", action="store_true")
     return p
 
 
