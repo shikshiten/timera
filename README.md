@@ -104,6 +104,7 @@ Routing and naming:
 - **Video** -> Stutosed Telegram topic + **Byse** + **Vidara** + **Abyss** + **Pone.rs** (Pone.rs skips files >1 GiB and records them as `skipped`; still complete).
 - **PDF/document** -> Stutosed Telegram topic + **Internet Archive** (exact filename key) + **Pone.rs**.
 - Telegram copies preserve the source caption text and formatting entities verbatim.
+- Action logs show per-file download/host progress bars with percentage, transferred bytes, speed, ETA, and batch file count.
 - Source files are named `{source subtopic title} - {source filename}` (sanitized), preserving exact source message order. Duplicate source names remain separate uploads.
 - Videos get an ffmpeg-generated JPEG thumbnail (`thumb=`) so Telegram previews are not black.
 - Byse/Vidara/Abyss must use the exact batch folder; folder or Abyss move failures are never silently treated as root uploads. Abyss daily quota is checked before each upload; quota-deferred files stay pending and retry on the next run.

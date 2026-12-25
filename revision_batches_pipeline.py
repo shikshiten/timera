@@ -24,7 +24,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from threading import Lock
+from typing import Any, Callable, Optional
 
 import aiohttp
 from dotenv import load_dotenv
@@ -113,6 +114,58 @@ REVISION_BATCHES: tuple[RevisionBatch, ...] = (
 
 BATCH_BY_CODE = {b.code: b for b in REVISION_BATCHES}
 STUTOSED_REVISION_TOPIC_NAME = BATCH_BY_CODE["CS"].exact_name
+
+
+class UploadProgress:
+    def __init__(self, label: str, *, log: logging.Logger) -> None:
+        self.label = label
+        self.log = log
+        self._lock = Lock()
+        self._started_at = time.monotonic()
+        self._last_logged_at = self._started_at
+        self._last_logged_bytes = 0
+        self._next_percent = 10
+
+    def __call__(self, current: int, total: int) -> None:
+        if total <= 0:
+            return
+        current = max(0, min(int(current), int(total)))
+        now = time.monotonic()
+        percent = current * 100.0 / total
+        with self._lock:
+            if (
+                current < total
+                and percent < self._next_percent
+                and now - self._last_logged_at < 15
+            ):
+                return
+            elapsed = max(now - self._last_logged_at, 0.001)
+            rate = max(0, current - self._last_logged_bytes) / elapsed
+            filled = min(20, int(percent // 5))
+            bar = "#" * filled + "-" * (20 - filled)
+            eta_seconds = int((total - current) / rate) if rate > 0 else None
+            eta = f"{eta_seconds // 60:02d}:{eta_seconds % 60:02d}" if eta_seconds is not None else "--:--"
+            self.log.info(
+                "%s [%s] %5.1f%% %s/%s %s/s ETA %s",
+                self.label,
+                bar,
+                percent,
+                human_size(current),
+                human_size(total),
+                human_size(int(rate)),
+                eta,
+            )
+            while self._next_percent <= percent:
+                self._next_percent += 10
+            self._last_logged_at = now
+            self._last_logged_bytes = current
+
+
+def _log_batch_file_progress(batch: RevisionBatch, processed: int, total: int) -> None:
+    percent = processed * 100.0 / total if total else 100.0
+    filled = min(20, int(percent // 5))
+    bar = "#" * filled + "-" * (20 - filled)
+    logger.info("[%s] files [%s] %d/%d processed (%5.1f%%)", batch.code, bar, processed, total, percent)
 
 
 def _norm_batch_token(token: str) -> str:
@@ -483,6 +536,7 @@ class RevisionBatchesPipeline:
         batch: RevisionBatch,
         topic_id: int,
         caption_entities: Optional[list[Any]] = None,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
     ) -> dict[str, Any]:
         try:
             if dest == "telegram":
@@ -498,6 +552,7 @@ class RevisionBatchesPipeline:
                     video_duration=float(file_rec.get("video_duration") or 0),
                     video_width=int(file_rec.get("video_width") or 0),
                     video_height=int(file_rec.get("video_height") or 0),
+                    progress_cb=progress_cb,
                 )
                 if ok and backup_url:
                     return {"ok": True, "url": backup_url, "backup_url": backup_url, "topic_id": int(topic_id)}
@@ -512,14 +567,14 @@ class RevisionBatchesPipeline:
             if dest == "byse":
                 assert self.byse is not None and self.http is not None
                 ok, url, err = await self.byse.upload_file(
-                    path, folder_name=batch.exact_name, session=self.http
+                    path, folder_name=batch.exact_name, session=self.http, progress_cb=progress_cb
                 )
                 return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Byse upload failed"}
 
             if dest == "vidara":
                 assert self.vidara is not None and self.http is not None
                 ok, url, err = await self.vidara.upload_file(
-                    path, folder_name=batch.exact_name, session=self.http
+                    path, folder_name=batch.exact_name, session=self.http, progress_cb=progress_cb
                 )
                 return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Vidara upload failed"}
 
@@ -543,7 +598,9 @@ class RevisionBatchesPipeline:
                             f"file {human_size(file_size)}; next run me retry hoga"
                         ),
                     }
-                res = await self.abyss.upload_file_streaming(str(path), session=self.http)
+                res = await self.abyss.upload_file_streaming(
+                    str(path), session=self.http, progress_cb=progress_cb
+                )
                 if res.success and res.slug:
                     folder_id = (self._batch_folders.get(batch.code) or {}).get("abyss")
                     moved = False
@@ -599,6 +656,7 @@ class RevisionBatchesPipeline:
                     archive_mediatype=archive_mediatype_for(file_rec.get("mime_type") or ""),
                     preserve_key=True,
                     session=self.http,
+                    progress_cb=progress_cb,
                 )
                 return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Archive upload failed"}
 
@@ -614,6 +672,7 @@ class RevisionBatchesPipeline:
                     path,
                     content_type=file_rec.get("mime_type") or "application/octet-stream",
                     session=self.http,
+                    progress_cb=progress_cb,
                 )
                 return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Pone.rs upload failed"}
 
@@ -860,6 +919,7 @@ class RevisionBatchesPipeline:
 
         stopped_for_telegram = False
         paused_batch = False
+        processed_files = 0
 
         for item in media:
             if time.monotonic() >= self.deadline:
@@ -880,6 +940,8 @@ class RevisionBatchesPipeline:
             ]
             if not needed:
                 self.skipped_files += 1
+                processed_files += 1
+                _log_batch_file_progress(batch, processed_files, len(media))
                 continue
 
             msg_dir = Path(tempfile.mkdtemp(prefix=f"msg_{msg_id}_", dir=str(self.tmp_root)))
@@ -890,9 +952,17 @@ class RevisionBatchesPipeline:
                     batch.code, item["seq"], len(media), msg_id, fr["filename"],
                     human_size(int(fr.get("size") or 0)), ",".join(needed),
                 )
+                download_progress = UploadProgress(
+                    f"[{batch.code} {item['seq']}/{len(media)}] download",
+                    log=logger,
+                )
                 try:
                     downloaded = await _with_flood(
-                        lambda: self.client.download_media(msg, file=str(dest_path))
+                        lambda: self.client.download_media(
+                            msg,
+                            file=str(dest_path),
+                            progress_callback=download_progress,
+                        )
                     )
                 except Exception as exc:
                     fr["last_error"] = f"download failed: {exc}"
@@ -935,6 +1005,10 @@ class RevisionBatchesPipeline:
 
                 async def run_dest(dest: str) -> None:
                     logger.info("[%s msg=%s] uploading [%s] %s", batch.code, msg_id, dest, fr["filename"])
+                    progress = UploadProgress(
+                        f"[{batch.code} {item['seq']}/{len(media)}] {dest}",
+                        log=logger,
+                    )
                     res = await self._upload_one(
                         dest,
                         path,
@@ -943,6 +1017,7 @@ class RevisionBatchesPipeline:
                         batch,
                         int(topic_id),
                         caption_entities=caption_entities,
+                        progress_cb=progress,
                     )
                     res["updated_at"] = now_iso()
                     fr.setdefault("uploads", {})[dest] = res
@@ -979,6 +1054,8 @@ class RevisionBatchesPipeline:
                     break
             finally:
                 shutil.rmtree(msg_dir, ignore_errors=True)
+                processed_files += 1
+                _log_batch_file_progress(batch, processed_files, len(media))
 
         # 6) Mark batch status based on all discovered media completion.
         all_complete = True

@@ -395,6 +395,19 @@ class TestBatchConfig(unittest.TestCase):
             source_caption,
         )
 
+    def test_upload_progress_logs_bar_percent_and_transfer_rate(self):
+        progress_logger = mock.Mock()
+        progress = rb.UploadProgress("[CS 1/2] download", log=progress_logger)
+        progress(500, 1000)
+        progress(1000, 1000)
+
+        self.assertEqual(progress_logger.info.call_count, 2)
+        fmt, *args = progress_logger.info.call_args.args
+        line = fmt % tuple(args)
+        self.assertIn("[####################]", line)
+        self.assertIn("100.0%", line)
+        self.assertIn("ETA 00:00", line)
+
     def test_revision_link_log_is_cumulative_and_source_ordered(self):
         tmpdir = Path(tempfile.mkdtemp())
         try:
