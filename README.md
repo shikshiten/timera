@@ -41,7 +41,7 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
 
 | Media | Destinations |
 |---|---|
-| **Video** | **Sanumo Base** (`-1002621281153`) + **Byse.sx** + **Vidara** |
+| **Video** | **Sanumo Base** (`-1002621281153`) + **Byse.sx** + **Vidara** + **Abyss** |
 | **Non-video** (PDF / document / photo / audio) | **Sanumo Base** + **Internet Archive** + **Catbox** |
 | Text-only / no media | Skipped (`skipped_no_media`) |
 
@@ -54,7 +54,7 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
 
 ### Run from GitHub Actions
 
-1. Repo → **Settings → Secrets and variables → Actions** already has `DOTENV_B64` (same `.env` used by existing workflows) and `TG_BOOKWORM_SESSION` (@Bookwormislie StringSession, used by the extractor for fetch + Sanumo Base upload). Add one more secret:
+1. Repo → **Settings → Secrets and variables → Actions** already has `DOTENV_B64` (same `.env` used by existing workflows), `TG_BOOKWORM_SESSION` (@Bookwormislie StringSession, used by the extractor for fetch + Sanumo Base upload) and `ABYSS_API_KEY` (Abyss video uploads). Add one more secret:
    - `STATE_ENCRYPTION_KEY` — generate with:
      ```powershell
      python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -73,7 +73,7 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
 python extract_upload_pipeline.py --specs "https://t.me/c/1234567890/100-110" --batch-name "Test Batch" --dry-run
 ```
 
-Flags: `--specs-file`, `--state-file`, `--state-plain` (local/private only), `--force`, `--report`, `--tmp-dir`, `--time-budget-minutes`, `--skip-telegram/--skip-byse/--skip-vidara/--skip-archive/--skip-catbox`, `--no-telegram-state`.
+Flags: `--specs-file`, `--state-file`, `--state-plain` (local/private only), `--force`, `--report`, `--tmp-dir`, `--time-budget-minutes`, `--skip-telegram/--skip-byse/--skip-vidara/--skip-abyss/--skip-archive/--skip-catbox`, `--no-telegram-state`.
 
 Tests:
 

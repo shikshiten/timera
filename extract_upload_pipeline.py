@@ -5,7 +5,7 @@ Flow (runs on GitHub Actions / Kaggle / any temporary machine):
   2. Fetch each post/album with the fetcher user session (same account can read
      restricted channels it is a member of + owns Sanumo Base backup channel).
   3. Download to a temporary folder on the runner (never to your PC), then upload:
-       - Video     -> Telegram backup (Sanumo Base) + Byse.sx + Vidara
+       - Video     -> Telegram backup (Sanumo Base) + Byse.sx + Vidara + Abyss
        - Non-video -> Telegram backup (Sanumo Base) + Internet Archive + Catbox
   4. Delete temp files immediately after upload.
   5. Save progress (per-post, per-destination URLs) BOTH:
@@ -39,6 +39,7 @@ from telethon.sessions import StringSession
 from telethon.tl import types
 from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo, PeerChannel
 
+from abyss_client import AbyssClient
 from archive_catbox_client import ArchiveOrgClient, CatboxClient
 from byse_client import ByseClient
 from sanumo_base_client import DEFAULT_BACKUP_CHANNEL_ID, SanumoBaseClient
@@ -622,7 +623,7 @@ def classify_message_media(msg: Any) -> Optional[dict[str, Any]]:
 
 
 def compute_required_destinations(is_video: bool, enabled: dict[str, bool]) -> list[str]:
-    names = ("telegram", "byse", "vidara") if is_video else ("telegram", "archive", "catbox")
+    names = ("telegram", "byse", "vidara", "abyss") if is_video else ("telegram", "archive", "catbox")
     return [d for d in names if enabled.get(d, False)]
 
 
@@ -673,6 +674,7 @@ class ExtractUploadPipeline:
         tg_backup: Optional[SanumoBaseClient],
         byse: Optional[ByseClient],
         vidara: Optional[VidaraClient],
+        abyss: Optional[AbyssClient],
         archive: Optional[ArchiveOrgClient],
         catbox: Optional[CatboxClient],
         http_session: aiohttp.ClientSession,
@@ -689,6 +691,7 @@ class ExtractUploadPipeline:
         self.tg_backup = tg_backup
         self.byse = byse
         self.vidara = vidara
+        self.abyss = abyss
         self.archive = archive
         self.catbox = catbox
         self.http = http_session
@@ -810,6 +813,19 @@ class ExtractUploadPipeline:
                 assert self.vidara is not None
                 ok, url, err = await self.vidara.upload_file(path, folder_name=self.folder_slug)
                 return {"ok": True, "url": url} if ok and url else {"ok": False, "error": err or "Vidara upload failed"}
+
+            if dest == "abyss":
+                assert self.abyss is not None
+                res = await self.abyss.upload_file_streaming(str(path))
+                if res.success and (res.iframe_url or res.slug):
+                    url = res.iframe_url or f"https://player.abyssplayer.com/{res.slug}"
+                    return {
+                        "ok": True,
+                        "url": url,
+                        "iframe_url": url,
+                        "slug": res.slug or "",
+                    }
+                return {"ok": False, "error": res.error or "Abyss upload failed"}
 
             if dest == "archive":
                 assert self.archive is not None
@@ -1196,6 +1212,7 @@ async def run_cli(args: argparse.Namespace) -> int:
         "telegram": not args.skip_telegram,
         "byse": not args.skip_byse,
         "vidara": not args.skip_vidara,
+        "abyss": not args.skip_abyss,
         "archive": not args.skip_archive,
         "catbox": not args.skip_catbox,
     }
@@ -1238,6 +1255,8 @@ async def run_cli(args: argparse.Namespace) -> int:
         _env_required("BYSE_API_KEY")
     if enabled["vidara"]:
         _env_required("VIDARA_API_KEY")
+    if enabled["abyss"]:
+        _env_required("ABYSS_API_KEY")
     if enabled["archive"]:
         _env_required("ARCHIVE_ACCESS_KEY")
         _env_required("ARCHIVE_SECRET_KEY")
@@ -1273,6 +1292,7 @@ async def run_cli(args: argparse.Namespace) -> int:
 
         byse = ByseClient(api_key=os.getenv("BYSE_API_KEY", ""), logger=logging.getLogger("byse")) if enabled["byse"] else None
         vidara = VidaraClient(api_key=os.getenv("VIDARA_API_KEY", ""), logger=logging.getLogger("vidara")) if enabled["vidara"] else None
+        abyss = AbyssClient(api_key=os.getenv("ABYSS_API_KEY", ""), logger=logging.getLogger("abyss")) if enabled["abyss"] else None
         archive = (
             ArchiveOrgClient(
                 access_key=os.getenv("ARCHIVE_ACCESS_KEY", ""),
@@ -1305,6 +1325,7 @@ async def run_cli(args: argparse.Namespace) -> int:
             tg_backup=tg_backup,
             byse=byse,
             vidara=vidara,
+            abyss=abyss,
             archive=archive,
             catbox=catbox,
             http_session=http_session,
@@ -1371,10 +1392,10 @@ def setup_logging() -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Extract Telegram posts and upload to Telegram backup + Byse + Vidara (+ Archive/Catbox).")
+    p = argparse.ArgumentParser(description="Extract Telegram posts and upload to Telegram backup + Byse + Vidara + Abyss (+ Archive/Catbox).")
     p.add_argument("--specs", default="", help="Links/ranges separated by spaces/newlines/semicolons")
     p.add_argument("--specs-file", default="", help="File containing links/ranges (one per line)")
-    p.add_argument("--batch-name", default="", help="Batch/folder name (captions + Byse/Vidara/Archive folder)")
+    p.add_argument("--batch-name", default="", help="Batch/folder name (captions + Byse/Vidara/Abyss/Archive folder)")
     p.add_argument("--state-file", default="", help=f"State file path (default: {DEFAULT_STATE_FILE})")
     p.add_argument("--report", default="", help="Optional markdown report output path")
     p.add_argument("--dry-run", action="store_true", help="Fetch and show plan only; no downloads/uploads/state writes")
@@ -1386,6 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-telegram", action="store_true")
     p.add_argument("--skip-byse", action="store_true")
     p.add_argument("--skip-vidara", action="store_true")
+    p.add_argument("--skip-abyss", action="store_true")
     p.add_argument("--skip-archive", action="store_true")
     p.add_argument("--skip-catbox", action="store_true")
     return p

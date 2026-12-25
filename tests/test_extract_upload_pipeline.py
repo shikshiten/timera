@@ -13,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from extract_upload_pipeline import (
+    ExtractUploadPipeline,
     PostTarget,
     SpecError,
     classify_message_media,
@@ -30,6 +31,7 @@ from extract_upload_pipeline import (
     target_is_complete,
     target_is_complete_for_enabled,
 )
+from abyss_client import UploadResult
 from sanumo_base_client import build_media_attributes
 
 
@@ -104,11 +106,27 @@ class TestParseSpecs(unittest.TestCase):
 
 class TestMediaAndDestinations(unittest.TestCase):
     def test_required_destinations(self) -> None:
-        enabled = {"telegram": True, "byse": True, "vidara": True, "archive": True, "catbox": True}
-        self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "byse", "vidara"])
+        enabled = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "catbox": True}
+        self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "byse", "vidara", "abyss"])
         self.assertEqual(compute_required_destinations(False, enabled), ["telegram", "archive", "catbox"])
         enabled["byse"] = False
+        self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "vidara", "abyss"])
+        enabled["abyss"] = False
         self.assertEqual(compute_required_destinations(True, enabled), ["telegram", "vidara"])
+
+    def test_abyss_upload_result_mapping(self) -> None:
+        import asyncio
+
+        class FakeAbyss:
+            async def upload_file_streaming(self, path: str):
+                return UploadResult(success=True, slug="abc123", iframe_url="https://player.abyssplayer.com/abc123")
+
+        pipeline = object.__new__(ExtractUploadPipeline)
+        pipeline.abyss = FakeAbyss()
+        res = asyncio.run(pipeline._upload_one("abyss", Path("x.mp4"), {"is_video": True}, "cap"))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["url"], "https://player.abyssplayer.com/abc123")
+        self.assertEqual(res["slug"], "abc123")
 
     def test_classify_document_and_photo(self) -> None:
         fake_doc = SimpleNamespace(
@@ -197,8 +215,8 @@ class TestStateHelpers(unittest.TestCase):
 
     def test_required_expands_when_more_destinations_enabled(self) -> None:
         self.assertEqual(
-            merge_required_destinations(["telegram"], ["telegram", "byse", "vidara"]),
-            ["telegram", "byse", "vidara"],
+            merge_required_destinations(["telegram"], ["telegram", "byse", "vidara", "abyss"]),
+            ["telegram", "byse", "vidara", "abyss"],
         )
         self.assertEqual(
             merge_required_destinations(["telegram", "byse"], ["telegram", "vidara"], force=True),
@@ -216,8 +234,8 @@ class TestStateHelpers(unittest.TestCase):
                 }
             },
         }
-        only_tg = {"telegram": True, "byse": False, "vidara": False, "archive": False, "catbox": False}
-        all_on = {"telegram": True, "byse": True, "vidara": True, "archive": True, "catbox": True}
+        only_tg = {"telegram": True, "byse": False, "vidara": False, "abyss": False, "archive": False, "catbox": False}
+        all_on = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "catbox": True}
         self.assertTrue(target_is_complete_for_enabled(rec, only_tg))
         self.assertFalse(target_is_complete_for_enabled(rec, all_on))
 
