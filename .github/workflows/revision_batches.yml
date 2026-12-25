@@ -1,0 +1,148 @@
+name: Upload L1 Revision Batches
+
+on:
+  workflow_dispatch:
+    inputs:
+      batches:
+        description: "Batches: all or comma-separated CS, ME, CE, EE, ECE"
+        required: false
+        default: "all"
+        type: string
+      dry_run:
+        description: "Dry run only (fetch source metadata, no topics/uploads/state writes)"
+        required: false
+        default: false
+        type: boolean
+      topics_only:
+        description: "Only create/reuse and pin the five Stutosed backup topics"
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: "Force reupload even if encrypted state says already done"
+        required: false
+        default: false
+        type: boolean
+      skip_notion:
+        description: "Skip Notion row sync"
+        required: false
+        default: false
+        type: boolean
+      time_budget:
+        description: "Graceful time budget in minutes (keep under ~330; job max 355)"
+        required: false
+        default: "300"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: revision-batches
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install ffmpeg (video thumbnails + probing)
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Install Python dependencies
+        run: |
+          pip install -q -r requirements.txt
+          # Optional accelerator for large Telegram uploads; pipeline falls back
+          # to Telethon's native uploader when this package is unavailable.
+          pip install -q FastTelethonhelper || echo "FastTelethonhelper optional install skipped"
+
+      - name: Run unit tests
+        run: |
+          python -B tests/test_extract_upload_pipeline.py
+          python -B tests/test_uploader.py
+          python -B tests/test_revision_batches.py
+
+      - name: Restore .env from GitHub Secret
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          if [ -z "$DOTENV_B64" ]; then
+            echo "ERROR: DOTENV_B64 secret is missing or empty!"
+            exit 1
+          fi
+          echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
+
+      - name: Run revision batch uploader
+        env:
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          TG_STRING_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
+          ABYSS_API_KEY: ${{ secrets.ABYSS_API_KEY }}
+          ABYSS_EMAIL: ${{ secrets.ABYSS_EMAIL }}
+          ABYSS_PASSWORD: ${{ secrets.ABYSS_PASSWORD }}
+          ABYSS_BEARER_TOKEN: ${{ secrets.ABYSS_BEARER_TOKEN }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_URL: ${{ secrets.NOTION_DATABASE_URL }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          STATE_FILE: state/revision_state.enc.json
+          REVISION_BATCHES: ${{ inputs.batches }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TOPICS_ONLY: ${{ inputs.topics_only }}
+          FORCE: ${{ inputs.force }}
+          SKIP_NOTION: ${{ inputs.skip_notion }}
+          TIME_BUDGET_MINUTES: ${{ inputs.time_budget }}
+          KETTER_REVISION_TMP_DIR: ${{ runner.temp }}/revision_media
+        run: |
+          set -euo pipefail
+          if [ -z "${TG_STRING_SESSION:-}" ]; then
+            echo "ERROR: TG_BOOKWORM_SESSION secret is missing or empty!"
+            exit 1
+          fi
+          ARGS=(--batches "${REVISION_BATCHES:-all}" --report reports/revision_last_run.md --time-budget-minutes "${TIME_BUDGET_MINUTES:-300}")
+          if [ "${DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
+          if [ "${TOPICS_ONLY:-false}" = "true" ]; then ARGS+=(--topics-only); fi
+          if [ "${FORCE:-false}" = "true" ]; then ARGS+=(--force); fi
+          if [ "${SKIP_NOTION:-false}" = "true" ]; then ARGS+=(--skip-notion); fi
+          if [ "${DRY_RUN:-false}" != "true" ] && [ "${TOPICS_ONLY:-false}" != "true" ] && [ -z "${STATE_ENCRYPTION_KEY:-}" ]; then
+            echo "ERROR: STATE_ENCRYPTION_KEY secret is missing or empty!"
+            exit 1
+          fi
+          python -u revision_batches_pipeline.py "${ARGS[@]}"
+
+      - name: Commit encrypted revision state
+        if: always() && inputs.dry_run != true && inputs.topics_only != true
+        run: |
+          if [ ! -f state/revision_state.enc.json ]; then
+            echo "No encrypted revision state file generated."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/revision_state.enc.json
+          if git diff --cached --quiet; then
+            echo "State unchanged."
+            exit 0
+          fi
+          git commit -m "Update L1 revision upload state [skip ci]"
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "Encrypted revision state pushed."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "State push failed."
+          exit 1

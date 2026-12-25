@@ -284,8 +284,8 @@ def _merge_file_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     # prefer metadata from whichever was updated later, but keep all successful uploads
     base, other = (b, a) if (b.get("updated_at") or "") >= (a.get("updated_at") or "") else (a, b)
     merged = dict(base)
-    for k in ("filename", "size", "is_video", "mime_type", "required", "msg_id",
-              "video_duration", "video_width", "video_height"):
+    for k in ("filename", "source_filename", "size", "is_video", "mime_type", "required", "msg_id",
+              "video_duration", "video_width", "video_height", "topic_id", "topic_title", "seq"):
         if not merged.get(k) and other.get(k):
             merged[k] = other[k]
     uploads_a = a.get("uploads") or {}
@@ -313,7 +313,7 @@ def _merge_file_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 def _merge_target_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     base, other = (b, a) if (b.get("updated_at") or "") >= (a.get("updated_at") or "") else (a, b)
     merged = dict(base)
-    for k in ("source", "chat_title", "batch", "created_at", "msg_ids"):
+    for k in ("source", "chat_title", "batch", "created_at", "msg_ids", "source_channel_id", "tg_topic_id", "tg_topic_pinned"):
         if not merged.get(k) and other.get(k):
             merged[k] = other[k]
     files_a = a.get("files") or {}
@@ -436,6 +436,8 @@ class StateManager:
         state_plain: bool = False,
         sync_telegram: bool = True,
         logger_obj: Optional[logging.Logger] = None,
+        tg_marker: str = STATE_MARKER,
+        tg_filename: str = "ketter_state.json",
     ) -> None:
         self.client = client
         self.path = path
@@ -443,6 +445,8 @@ class StateManager:
         self.state_plain = state_plain
         self.sync_telegram = sync_telegram
         self.log = logger_obj or logger
+        self.tg_marker = tg_marker
+        self.tg_filename = tg_filename
         self.state: dict[str, Any] = empty_state()
         self._dirty_tg = False
         self._tg_lock = asyncio.Lock()
@@ -475,7 +479,7 @@ class StateManager:
                 if isinstance(attr, DocumentAttributeFilename):
                     fname = attr.file_name or ""
                     break
-            if STATE_MARKER not in caption and fname != "ketter_state.json":
+            if self.tg_marker not in caption and fname != self.tg_filename:
                 continue
             tmpdir = Path(tempfile.mkdtemp(prefix="ketter_state_load_"))
             try:
@@ -493,14 +497,14 @@ class StateManager:
     async def _upload_telegram_state(self, payload: bytes) -> None:
         tmpdir = Path(tempfile.mkdtemp(prefix="ketter_state_save_"))
         try:
-            p = tmpdir / "ketter_state.json"
+            p = tmpdir / self.tg_filename
             p.write_bytes(payload)
             msg = await self.client.send_file(
                 "me",
                 str(p),
-                caption=STATE_MARKER,
+                caption=self.tg_marker,
                 force_document=True,
-                attributes=[DocumentAttributeFilename("ketter_state.json")],
+                attributes=[DocumentAttributeFilename(self.tg_filename)],
             )
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)

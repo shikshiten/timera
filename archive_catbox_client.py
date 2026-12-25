@@ -22,6 +22,22 @@ PDF_CHUNK_SIZE = 256 * 1024
 VIDEO_CHUNK_SIZE = 2 * 1024 * 1024  # 2 MB chunks for high-throughput streaming
 
 
+def build_archive_remote_key(remote_key: str, *, preserve: bool = False) -> str:
+    """Build the S3 object key for Archive.org.
+
+    The legacy behaviour (``preserve=False``) replaces every non-ASCII-safe
+    character with ``_``.  ``preserve=True`` keeps punctuation/Unicode and only
+    removes control characters, empty segments and path traversal segments so
+    callers that need the exact filename (e.g. revision batches) can use it.
+    """
+    raw = str(remote_key or "").replace("\\", "/")
+    if not preserve:
+        return re.sub(r"[^A-Za-z0-9._/\-]", "_", raw).lstrip("/")
+    clean = re.sub(r"[\x00-\x1f\x7f]", "_", raw)
+    parts = [p for p in clean.split("/") if p not in ("", ".", "..")]
+    return "/".join(parts)
+
+
 def parse_curl_progress_bytes(line: str, total_size: int) -> Optional[int]:
     """
     Parse uploaded bytes from curl --progress-meter output line.
@@ -68,6 +84,7 @@ class ArchiveOrgClient:
         title: str = "",
         content_type: str = "",
         archive_mediatype: str = "",
+        preserve_key: bool = False,
         progress_cb: Optional[Callable[[int, int], None]] = None,
         max_retries: int = 5,
         session: Optional[aiohttp.ClientSession] = None,
@@ -81,7 +98,9 @@ class ArchiveOrgClient:
             return False, None, "Archive.org bucket ID is empty"
 
         file_size = os.path.getsize(file_path)
-        clean_key = re.sub(r"[^A-Za-z0-9._/\-]", "_", remote_key).lstrip("/")
+        clean_key = build_archive_remote_key(remote_key, preserve=preserve_key)
+        if not clean_key:
+            return False, None, "Archive.org remote key is empty"
         quoted_key = quote(clean_key, safe="/")
 
         put_url = f"https://s3.us.archive.org/{bucket}/{quoted_key}"

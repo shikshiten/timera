@@ -81,3 +81,71 @@ Tests:
 ```powershell
 python -B tests/test_extract_upload_pipeline.py
 ```
+
+---
+
+## L1 Revision Batches Uploader (five batches, Stutosed backup topics)
+
+`revision_batches_pipeline.py` + `.github/workflows/revision_batches.yml` upload the five restricted L1 revision batches from their source Telegram channels into the **Stutosed backup** forum (`-1005905232045`) with one pinned topic per batch using the exact combined name:
+
+| Batch | Stutosed topic / Byse / Vidara / Abyss folder name |
+|---|---|
+| `CS` | `CS (GATE 2027) L-1- [CS_GATE_2027] Revision_Course_Recorded` |
+| `ME` | `ME L1 ME ESE & GATE 2026 Revision Course Mechanical Engineering` |
+| `CE` | `CE L1 CE ESE & GATE 2026 Revision Course Civil Engineering` |
+| `EE` | `EE L1 EE- ESE & GATE 2026 Revision Course` |
+| `ECE` | `ECE L1_Electronics_Engineering_EC_ESE_+_GATE_2027_Revision_Course_Recorded` |
+
+Routing and naming:
+
+- **Video** -> Stutosed Telegram topic + **Byse** + **Vidara** + **Abyss** + **Pone.rs** (Pone.rs skips files >1 GiB and records them as `skipped`; still complete).
+- **PDF/document** -> Stutosed Telegram topic + **Internet Archive** (exact filename key) + **Pone.rs**.
+- Source files are named `{source subtopic title} - {source filename}` (sanitized), preserving exact source message order. Duplicate source names remain separate uploads.
+- Videos get an ffmpeg-generated JPEG thumbnail (`thumb=`) so Telegram previews are not black.
+- Byse/Vidara/Abyss must use the exact batch folder; folder or Abyss move failures are never silently treated as root uploads. Abyss daily quota is checked before each upload; quota-deferred files stay pending and retry on the next run.
+- Temp media exists only on the ephemeral GitHub runner and is deleted after every file.
+
+Progress/state:
+
+1. `state/revision_state.enc.json` — Fernet-encrypted, committed back to the repo by the workflow.
+2. Telegram **Saved Messages** (`KETTER_REVISION_STATE_V1` / `revision_state.json`) for cross-run dedupe.
+
+Reruns upload only missing/failed destinations. Telegram upload order is protected: if a pending media item fails on Stutosed, that batch stops instead of posting later items out of order.
+
+### Run from GitHub Actions
+
+1. Add/verify the Actions secrets: existing `DOTENV_B64` (Telegram/host keys), `TG_BOOKWORM_SESSION`, `STATE_ENCRYPTION_KEY`, `ABYSS_API_KEY`. For Abyss exact-folder moves also provide `ABYSS_EMAIL` + `ABYSS_PASSWORD` (or `ABYSS_BEARER_TOKEN`) via `.env`/secrets.
+2. **Actions → Upload L1 Revision Batches → Run workflow**:
+   - `batches`: `all` or comma-separated `CS, ME, CE, EE, ECE`.
+   - `dry_run=true`: metadata only (no uploads/topics/state).
+   - `topics_only=true`: only create/reuse + pin the five Stutosed topics.
+   - `force=false`: dedupe on; `true` reuploads selected batches.
+   - `skip_notion=true`: disable Notion sync.
+   - `time_budget`: default `300` minutes; pipeline saves state and continues next run (Abyss quota resets daily).
+3. The workflow runs all unit tests, then commits the encrypted revision state file (and pushes) after the run.
+
+### Optional Notion sync (one row per batch)
+
+When all three are configured (workflow secrets or `.env`), the pipeline creates/reuses one Notion database row per batch and updates links:
+
+- `NOTION_TOKEN` — Notion integration secret (share the database with the integration).
+- `NOTION_DATABASE_URL` or `NOTION_DATABASE_ID` — database URL/ID.
+- Optional: `NOTION_SYNC_HOSTS` (default `archive,pone,catbox`), `NOTION_PROPERTY_MAP` (JSON e.g. `{"archive":"Archive URL","pone":"Pone Link"}`), `NOTION_CREATE_MISSING_PROPERTIES` (default `true`).
+- Existing columns are discovered by common aliases; missing `rich_text` columns can be auto-created. Single-URL columns with multiple links get a child page listing all links. Empty Catbox clears any stale link on an existing column (no new Catbox column is created). If Notion secrets are absent, sync is skipped gracefully and uploads continue.
+
+### Local CLI (dry-run / topics only)
+
+```powershell
+python revision_batches_pipeline.py --batches all --dry-run
+python revision_batches_pipeline.py --topics-only
+```
+
+Flags: `--batches`, `--dry-run`, `--topics-only`, `--force`, `--skip-notion`, `--skip-byse/--skip-vidara/--skip-abyss/--skip-archive/--skip-pone`, `--state-file`, `--state-plain` (local/private only), `--no-telegram-state`, `--report`, `--tmp-dir`, `--time-budget-minutes`.
+
+Tests:
+
+```powershell
+python -B tests/test_revision_batches.py
+python -B tests/test_extract_upload_pipeline.py
+python -B tests/test_uploader.py
+```
