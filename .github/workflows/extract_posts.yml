@@ -1,6 +1,8 @@
 name: Extract Telegram Posts
 
 on:
+  schedule:
+    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
       specs:
@@ -35,6 +37,11 @@ on:
         options:
           - all
           - sanumo_only
+      auto_resume:
+        description: "Retry unfinished posts automatically every 6 hours"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -74,39 +81,109 @@ jobs:
           fi
           echo "$DOTENV_B64" | tr -d '\r\n ' | base64 -d > .env
 
+      - name: Load or save auto-resume queue
+        id: queue
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SPECS: ${{ inputs.specs }}
+          INPUT_BATCH_NAME: ${{ inputs.batch_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_AUTO_RESUME: ${{ inputs.auto_resume }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          queue_path = Path("state/extract_auto_resume.json")
+          if os.environ["EVENT_NAME"] == "schedule":
+              queue = json.loads(queue_path.read_text(encoding="utf-8")) if queue_path.exists() else {}
+              if not queue.get("enabled"):
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                      out.write("should_run=false\n")
+                  print("No active auto-resume queue; nothing to do.")
+                  raise SystemExit(0)
+          else:
+              queue = {
+                  "specs": os.environ.get("INPUT_SPECS", "").strip(),
+                  "batch_name": os.environ.get("INPUT_BATCH_NAME", "extracts").strip() or "extracts",
+                  "enabled": (
+                      os.environ.get("INPUT_AUTO_RESUME", "true").lower() == "true"
+                      and os.environ.get("INPUT_DRY_RUN", "false").lower() != "true"
+                  ),
+              }
+              if not queue["specs"]:
+                  raise SystemExit("Missing manual workflow specs.")
+              queue_path.parent.mkdir(parents=True, exist_ok=True)
+              queue_path.write_text(json.dumps(queue, indent=2) + "\n", encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("should_run=true\n")
+              out.write("specs<<QUEUE_SPECS\n")
+              out.write(queue["specs"] + "\n")
+              out.write("QUEUE_SPECS\n")
+              out.write("batch_name=" + queue.get("batch_name", "extracts").replace("\n", " ") + "\n")
+          print(f"Queue loaded: {queue.get('batch_name')} | auto_resume={queue.get('enabled')}")
+          PY
+
       - name: Run extractor
+        if: steps.queue.outputs.should_run == 'true'
         env:
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           TG_STRING_SESSION: ${{ secrets.TG_BOOKWORM_SESSION }}
           ABYSS_API_KEY: ${{ secrets.ABYSS_API_KEY }}
           STATE_FILE: state/extract_state.enc.json
-          EXTRACT_SPECS: ${{ inputs.specs }}
-          EXTRACT_BATCH_NAME: ${{ inputs.batch_name }}
+          EXTRACT_SPECS: ${{ steps.queue.outputs.specs }}
+          EXTRACT_BATCH_NAME: ${{ steps.queue.outputs.batch_name }}
           TIME_BUDGET_MINUTES: ${{ inputs.time_budget }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE: ${{ inputs.force }}
           UPLOAD_MODE: ${{ inputs.upload_mode }}
           KETTER_TMP_DIR: ${{ runner.temp }}/ketter_media
+          REPORT_PATH: reports/run-${{ github.run_id }}.md
         run: |
           set -euo pipefail
-          ARGS=(--batch-name "$EXTRACT_BATCH_NAME" --report reports/last_run.md --time-budget-minutes "${TIME_BUDGET_MINUTES:-300}")
+          ARGS=(--batch-name "$EXTRACT_BATCH_NAME" --report "$REPORT_PATH" --time-budget-minutes "${TIME_BUDGET_MINUTES:-300}")
           if [ "${DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "${FORCE:-false}" = "true" ]; then ARGS+=(--force); fi
           if [ "${UPLOAD_MODE:-all}" = "sanumo_only" ]; then ARGS+=(--skip-byse --skip-vidara --skip-abyss --skip-archive --skip-pone); fi
           python -u extract_upload_pipeline.py "${ARGS[@]}"
 
+      - name: Disable auto-resume after successful completion
+        if: always() && steps.queue.outputs.should_run == 'true' && github.event.inputs.dry_run != 'true'
+        env:
+          REPORT_PATH: reports/run-${{ github.run_id }}.md
+        run: |
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          queue_path = Path("state/extract_auto_resume.json")
+          report_path = Path(os.environ["REPORT_PATH"])
+          if not queue_path.exists() or not report_path.exists():
+              raise SystemExit(0)
+          queue = json.loads(queue_path.read_text(encoding="utf-8"))
+          report = report_path.read_text(encoding="utf-8")
+          failed = re.search(r"^- Failed/partial: (\d+)$", report, re.MULTILINE)
+          paused = re.search(r"^- Paused: (True|False)$", report, re.MULTILINE)
+          if failed and paused and int(failed.group(1)) == 0 and paused.group(1) == "False":
+              queue["enabled"] = False
+              print("Queue complete; disabled future schedule runs.")
+          else:
+              queue["enabled"] = True
+              print("Incomplete/paused queue retained for the next six-hour run.")
+          queue_path.write_text(json.dumps(queue, indent=2) + "\n", encoding="utf-8")
+          PY
+
       - name: Commit encrypted state
         if: always() && github.event.inputs.dry_run != 'true'
         run: |
-          if [ ! -f state/extract_state.enc.json ]; then
-            echo "No encrypted state file generated."
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/extract_state.enc.json
+          if [ -f state/extract_state.enc.json ]; then git add state/extract_state.enc.json; fi
+          if [ -f state/extract_auto_resume.json ]; then git add state/extract_auto_resume.json; fi
+          if [ -f reports/upload_links.md ]; then git add reports/upload_links.md; fi
           if git diff --cached --quiet; then
-            echo "State unchanged."
+            echo "No state or report changes."
             exit 0
           fi
           git commit -m "Update extract state [skip ci]"

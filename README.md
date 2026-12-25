@@ -52,6 +52,8 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
   1. `state/extract_state.enc.json` — Fernet-encrypted, committed back to this repo.
   2. Telegram **Saved Messages** (`KETTER_STATE_V1`) of the logged-in account (`@Bookwormislie`).
 - Reruns skip already-complete destinations and retry only missing/failed ones (`--force` to reupload).
+- Successful links are indexed in [`reports/upload_links.md`](./reports/upload_links.md), one row per file with Telegram, Byse, Vidara, Abyss, Archive.org and Pone status/URLs.
+- Manual runs can keep auto-resume enabled. The scheduled workflow retries unfinished/paused work every six hours and disables itself once the queue completes.
 
 ### Run from GitHub Actions
 
@@ -66,6 +68,7 @@ Or double-click [run_english.bat](run_english.bat) / [run_perfection12.bat](run_
    - `dry_run=true`: fetch metadata only (no download/upload/state write).
    - `force=false`: dedupe on; `true` only if intentionally reuploading.
    - `time_budget`: default `300` minutes (workflow job max ~6h; pipeline stops gracefully and saves state).
+   - `auto_resume=true`: remember this run's specs and retry unfinished work every six hours; the queue turns itself off after successful completion.
 3. The workflow commits the updated encrypted state file back to this repo (`contents: write`) and syncs Telegram Saved Messages.
 
 ### Local CLI (debugging)

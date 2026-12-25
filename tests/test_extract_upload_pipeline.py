@@ -30,6 +30,7 @@ from extract_upload_pipeline import (
     save_state_file,
     target_is_complete,
     target_is_complete_for_enabled,
+    write_upload_links_index,
 )
 from abyss_client import UploadResult
 from pone_client import PoneClient, parse_pone_upload_response
@@ -299,6 +300,44 @@ class TestStateHelpers(unittest.TestCase):
         all_on = {"telegram": True, "byse": True, "vidara": True, "abyss": True, "archive": True, "pone": True}
         self.assertTrue(target_is_complete_for_enabled(rec, only_tg))
         self.assertFalse(target_is_complete_for_enabled(rec, all_on))
+
+    def test_upload_links_index_contains_destination_urls_and_statuses(self) -> None:
+        state = {
+            "targets": {
+                "source:53": {
+                    "batch": "CS GATE Sample",
+                    "source": "https://t.me/c/3777030310/53",
+                    "status": "partial",
+                    "files": {
+                        "53": {
+                            "filename": "DBMS Lecture 1.pdf",
+                            "size": 1_600_000_000,
+                            "uploads": {
+                                "telegram": {"ok": True, "url": "https://t.me/c/2621281153/888"},
+                                "byse": {"ok": True, "url": "https://byse.example/vid/123"},
+                                "vidara": {"ok": True, "url": "https://vidara.example/v/456"},
+                                "abyss": {"ok": True, "url": "https://abyss.example/watch/abc"},
+                                "archive": {"ok": True, "url": "https://archive.org/download/b/file.pdf"},
+                                "pone": {"ok": True, "url": "https://u.pone.rs/test.pdf"},
+                            },
+                        }
+                    },
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "reports" / "upload_links.md"
+            write_upload_links_index(state, path)
+            content = path.read_text(encoding="utf-8")
+
+        self.assertIn("[Post](https://t.me/c/3777030310/53)", content)
+        self.assertIn("[Open](https://t.me/c/2621281153/888)", content)
+        self.assertIn("[Open](https://byse.example/vid/123)", content)
+        self.assertIn("[Open](https://vidara.example/v/456)", content)
+        self.assertIn("[Open](https://abyss.example/watch/abc)", content)
+        self.assertIn("[Open](https://archive.org/download/b/file.pdf)", content)
+        self.assertIn("[Open](https://u.pone.rs/test.pdf)", content)
+        self.assertIn("DBMS Lecture 1.pdf", content)
 
     def test_merge_preserves_success_when_other_side_missing(self) -> None:
         state_a = empty_state()

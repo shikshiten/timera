@@ -1195,6 +1195,84 @@ def build_client(api_id: int, api_hash: str) -> TelegramClient:
     return TelegramClient(str(path.with_suffix("")), api_id, api_hash, receive_updates=False)
 
 
+def _markdown_cell(value: Any) -> str:
+    return str(value or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _destination_cell(entry: Any) -> str:
+    if not isinstance(entry, dict):
+        return "—"
+    url = str(entry.get("url") or "").strip()
+    if entry.get("ok") and url:
+        return f"[Open]({url})"
+    if entry.get("skipped"):
+        return f"Skipped: {_markdown_cell(entry.get('error'))}"
+    if entry.get("error"):
+        return f"Failed: {_markdown_cell(entry.get('error'))}"
+    return "—"
+
+
+def write_upload_links_index(state: dict[str, Any], path: Path) -> None:
+    """Generate the cumulative Markdown links index from resumable upload state."""
+    destinations = ("telegram", "byse", "vidara", "abyss", "archive", "pone")
+    lines = [
+        "# Uploaded file links",
+        "",
+        f"- Updated: {now_iso()}",
+        "- Generated from the resumable upload state.",
+        "",
+        "| Batch | Source post | File | Size | " + " | ".join(dest.title() for dest in destinations) + " |",
+        "|---|---|---|---:|" + "|".join("---" for _ in destinations) + "|",
+    ]
+
+    rows = []
+    for target_key, target in (state.get("targets") or {}).items():
+        if not isinstance(target, dict):
+            continue
+        files = target.get("files") or {}
+        if not files:
+            if target.get("status") in {"skipped_no_media", "failed"}:
+                rows.append((target_key, target, None))
+            continue
+        for file_record in files.values():
+            if isinstance(file_record, dict):
+                rows.append((target_key, target, file_record))
+
+    rows.sort(
+        key=lambda item: (
+            str(item[1].get("batch") or "").casefold(),
+            str((item[2] or {}).get("filename") or "").casefold(),
+            str(item[0]),
+        )
+    )
+    if not rows:
+        lines.append("| — | — | No uploaded files yet | — |" + " |".join(" — " for _ in destinations) + " |")
+    for target_key, target, file_record in rows:
+        source = str(target.get("source") or "")
+        source_cell = f"[Post]({source})" if source.startswith(("https://", "http://")) else _markdown_cell(source)
+        if file_record is None:
+            cells = [
+                _markdown_cell(target.get("batch")),
+                source_cell,
+                _markdown_cell(target.get("status")),
+                "—",
+                *("—" for _ in destinations),
+            ]
+        else:
+            uploads = file_record.get("uploads") or {}
+            cells = [
+                _markdown_cell(target.get("batch")),
+                source_cell,
+                _markdown_cell(file_record.get("filename")),
+                human_size(int(file_record.get("size") or 0)),
+                *(_destination_cell(uploads.get(dest)) for dest in destinations),
+            ]
+        lines.append("| " + " | ".join(cells) + " |")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 async def run_cli(args: argparse.Namespace) -> int:
     load_dotenv(ROOT / ".env")
     # CLI args override env
@@ -1364,6 +1442,10 @@ async def run_cli(args: argparse.Namespace) -> int:
                             lines.append(f"- {dest}: {up.get('url') or up.get('error')}")
             rp.write_text("\n".join(lines) + "\n", encoding="utf-8")
             logger.info("Report saved: %s", rp)
+        if not args.dry_run and state_mgr is not None:
+            links_path = ROOT / "reports" / "upload_links.md"
+            write_upload_links_index(state_mgr.state, links_path)
+            logger.info("Cumulative upload links saved: %s", links_path)
         return rc
     finally:
         try:
