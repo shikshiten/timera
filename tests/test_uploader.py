@@ -7,7 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -391,21 +391,21 @@ class TestAbyssUploader(unittest.TestCase):
     def test_resolve_batch_settings_isolates_perfection12_and_new_batch(self) -> None:
         p12_args = parse_args(["--batch", "perfection12"])
         src, root_f, st_p, rep_p = resolve_batch_settings(p12_args)
-        self.assertEqual(src.name, "PERFECTION_12")
+        self.assertEqual(PureWindowsPath(str(src)).name, "PERFECTION_12")
         self.assertEqual(root_f, "Perfection 12.0 2026")
         self.assertEqual(st_p.name, "upload_state_perfection12.json")
         self.assertEqual(rep_p.name, "UPLOAD_REPORT_PERFECTION_12.md")
 
         nb_args = parse_args(["--batch", "new_batch"])
         src2, root_f2, st_p2, rep_p2 = resolve_batch_settings(nb_args)
-        self.assertEqual(src2.name, "NEW_BATCH")
+        self.assertEqual(PureWindowsPath(str(src2)).name, "NEW_BATCH")
         self.assertEqual(root_f2, "NEW_BATCH")
         self.assertEqual(st_p2.name, "upload_state.json")
         self.assertEqual(rep_p2.name, "UPLOAD_REPORT.md")
 
         en_args = parse_args(["--batch", "english"])
         src3, root_f3, st_p3, rep_p3 = resolve_batch_settings(en_args)
-        self.assertEqual(src3.name, "English Language & Comprehension")
+        self.assertEqual(PureWindowsPath(str(src3)).name, "English Language & Comprehension")
         self.assertEqual(root_f3, "English Language & Comprehension")
         self.assertEqual(st_p3.name, "upload_state_english.json")
         self.assertEqual(rep_p3.name, "UPLOAD_REPORT_ENGLISH.md")
