@@ -1466,7 +1466,10 @@ def resolve_batch_settings(args: argparse.Namespace) -> tuple[Path, str, Path, P
         state_name = f"upload_state_{slug}.json"
         report_name = f"UPLOAD_REPORT_{slug.upper()}.md"
 
-    return Path(source_str), root_folder, BASE_DIR / state_name, BASE_DIR / report_name
+    # Normalize Windows-style backslash paths so .name / .parent behave the
+    # same on POSIX and Windows runners (Path() alone treats backslashes as
+    # ordinary characters on Linux).
+    return Path(source_str.replace("\\", "/")), root_folder, BASE_DIR / state_name, BASE_DIR / report_name
 
 
 def main(argv: Optional[list[str]] = None) -> int:
