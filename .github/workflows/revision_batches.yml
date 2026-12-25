@@ -33,6 +33,14 @@ on:
         required: false
         default: "300"
         type: string
+  workflow_call:
+    inputs:
+      batches:
+        description: "Single batch code: CS, ME, CE, EE, or ECE"
+        required: true
+        type: string
+  schedule:
+    - cron: "0 */6 * * *"
 
 permissions:
   contents: write

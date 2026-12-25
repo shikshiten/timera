@@ -120,14 +120,14 @@ Reruns upload only missing/failed destinations. Telegram upload order is protect
 ### Run from GitHub Actions
 
 1. Add/verify the Actions secrets: existing `DOTENV_B64` (Telegram/host keys), `TG_BOOKWORM_SESSION`, `STATE_ENCRYPTION_KEY`, `ABYSS_API_KEY`. For Abyss exact-folder moves also provide `ABYSS_EMAIL` + `ABYSS_PASSWORD` (or `ABYSS_BEARER_TOKEN`) via `.env`/secrets.
-2. **Actions → Upload L1 Revision Batches → Run workflow**:
+2. To start one batch individually, use **Actions → Upload CS/ME/CE/EE/ECE Revision Batch → Run workflow**. The combined **Upload L1 Revision Batches** workflow also accepts `all` or a comma-separated batch selection:
    - `batches`: `all` or comma-separated `CS, ME, CE, EE, ECE`.
    - `dry_run=true`: metadata only (no uploads/topics/state).
    - `topics_only=true`: only create/reuse + pin the shared Stutosed topic.
    - `force=false`: dedupe on; `true` reuploads selected batches.
    - `skip_notion=true`: disable Notion sync.
-   - `time_budget`: default `300` minutes; pipeline saves state and continues next run (Abyss quota resets daily).
-3. The workflow runs all unit tests, then commits the encrypted revision state file (and pushes) after the run.
+   - `time_budget`: default `300` minutes; the job stops before the 355-minute GitHub limit and saves state.
+3. The combined workflow runs automatically every six hours, resumes unfinished files across all batches, and serializes runs to protect shared state and Abyss's daily quota. Each run commits encrypted state and updated link logs.
 
 ### Optional Notion sync (one row per batch)
 

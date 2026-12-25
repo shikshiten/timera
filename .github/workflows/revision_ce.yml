@@ -1,0 +1,14 @@
+name: Upload CE Revision Batch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    uses: ./.github/workflows/revision_batches.yml
+    with:
+      batches: CE
+    secrets: inherit
