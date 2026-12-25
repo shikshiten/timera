@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       topics_only:
-        description: "Only create/reuse and pin the five Stutosed backup topics"
+        description: "Only create/reuse and pin the shared Stutosed backup topic"
         required: false
         default: false
         type: boolean
@@ -131,12 +131,12 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/revision_state.enc.json
+          git add state/revision_state.enc.json reports/revision_upload_links.md reports/revision_last_run.md
           if git diff --cached --quiet; then
             echo "State unchanged."
             exit 0
           fi
-          git commit -m "Update L1 revision upload state [skip ci]"
+          git commit -m "Update L1 revision upload logs [skip ci]"
           for attempt in 1 2 3; do
             if git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
               echo "Encrypted revision state pushed."

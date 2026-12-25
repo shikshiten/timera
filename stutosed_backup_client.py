@@ -16,7 +16,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from telethon import TelegramClient, errors, utils
 from telethon.tl.functions.messages import (
@@ -369,6 +369,7 @@ class StutosedBackupClient:
         file_path: Path,
         *,
         caption: str,
+        caption_entities: Optional[list[Any]] = None,
         topic_id: int,
         is_video: bool,
         mime_type: str = "",
@@ -410,7 +411,9 @@ class StutosedBackupClient:
                 self.logger.warning("Video thumbnail generate nahi hua: %s", fname)
 
         send_opts: dict = dict(
-            caption=(caption or "")[:1024],
+            caption=caption or "",
+            formatting_entities=caption_entities,
+            parse_mode=None,
             supports_streaming=is_video,
             force_document=not is_video,
             attributes=attrs,

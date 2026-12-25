@@ -47,6 +47,8 @@ def make_media_message(
     size: int = 10,
     is_video: bool = True,
     mime: str = "",
+    caption: str = "",
+    entities=None,
 ):
     attrs = [DocumentAttributeFilename(filename)]
     if is_video:
@@ -62,7 +64,14 @@ def make_media_message(
         mime = "video/mp4" if is_video else "application/pdf"
     doc = SimpleNamespace(attributes=attrs, size=size, mime_type=mime)
     reply_to = SimpleNamespace(reply_to_msg_id=topic_id, reply_to_top_id=topic_id)
-    return SimpleNamespace(id=msg_id, document=doc, photo=None, reply_to=reply_to)
+    return SimpleNamespace(
+        id=msg_id,
+        document=doc,
+        photo=None,
+        reply_to=reply_to,
+        message=caption,
+        entities=entities,
+    )
 
 
 class FakeSourceTelegram:
@@ -109,6 +118,7 @@ class FakeStutosedUploader:
         self.ensure_calls = []
         self.uploaded = []
         self.attempts = []
+        self.upload_args = []
 
     async def ensure_topic(self, name, *, pin=True):
         self.ensure_calls.append((name, pin))
@@ -117,6 +127,7 @@ class FakeStutosedUploader:
     async def upload_file(self, path, *, caption, topic_id, is_video, **kwargs):
         fname = Path(path).name
         self.attempts.append((fname, is_video, topic_id))
+        self.upload_args.append({"caption": caption, **kwargs})
         if fname in self.fail_filenames:
             return False, "", "simulated telegram failure"
         self.uploaded.append(fname)
@@ -370,6 +381,53 @@ class TestBatchConfig(unittest.TestCase):
         self.assertTrue(out.endswith(".mp4"))
         self.assertLessEqual(len(out), 120)
 
+    def test_build_revision_caption_preserves_source_caption_verbatim(self):
+        source_caption = "  Original caption\nwith formatting  "
+        self.assertEqual(
+            rb.build_revision_caption(
+                batch=rb.REVISION_BATCHES[0],
+                topic_title="Machine Design",
+                filename="Lecture 1.mp4",
+                size=10,
+                is_video=True,
+                source_caption=source_caption,
+            ),
+            source_caption,
+        )
+
+    def test_revision_link_log_is_cumulative_and_source_ordered(self):
+        tmpdir = Path(tempfile.mkdtemp())
+        try:
+            path = tmpdir / "reports" / "revision_upload_links.md"
+            state = {
+                "targets": {
+                    "revision:cs": {
+                        "files": {
+                            "2": {
+                                "seq": 2,
+                                "filename": "Chapter - Lecture 2.mp4",
+                                "uploads": {"telegram": {"ok": True, "url": "https://t.me/c/1/2"}},
+                            },
+                            "1": {
+                                "seq": 1,
+                                "filename": "Chapter - Lecture 1.mp4",
+                                "uploads": {
+                                    "telegram": {"ok": True, "url": "https://t.me/c/1/1"},
+                                    "pone": {"skipped": True, "error": "over 1 GiB"},
+                                },
+                            },
+                        }
+                    }
+                }
+            }
+            rb.write_revision_link_log(state, path)
+            content = path.read_text(encoding="utf-8")
+            self.assertLess(content.index("Lecture 1.mp4"), content.index("Lecture 2.mp4"))
+            self.assertIn("[open](<https://t.me/c/1/1>)", content)
+            self.assertIn("Skipped: over 1 GiB", content)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
     def test_archive_remote_key_preserves_exact_name_when_requested(self):
         key = "CE L1 CE ESE & GATE 2026 Revision Course Civil Engineering/Environmental - @BIJZLI_[Handout - Lecture 1] [Hinglish] [Civil Engineering].pdf"
         self.assertEqual(build_archive_remote_key(key, preserve=True), key)
@@ -549,6 +607,8 @@ class TestStutosedClient(unittest.TestCase):
             video.write_bytes(b"videobytes")
             thumb = tmpdir / ".thumb.jpg"
             thumb.write_bytes(b"jpegbytes")
+            source_caption = "x" * 1100
+            source_entities = [SimpleNamespace(offset=0, length=5)]
             with mock.patch.object(sbc, "HAS_FAST_UPLOAD", False), mock.patch.object(
                 sbc, "generate_video_thumbnail", return_value=thumb
             ) as thumb_mock:
@@ -558,7 +618,8 @@ class TestStutosedClient(unittest.TestCase):
                 ok, url, err = asyncio.run(
                     client.upload_file(
                         video,
-                        caption="hello",
+                        caption=source_caption,
+                        caption_entities=source_entities,
                         topic_id=42,
                         is_video=True,
                         mime_type="video/mp4",
@@ -574,7 +635,9 @@ class TestStutosedClient(unittest.TestCase):
             self.assertEqual(captured["force_document"], False)
             self.assertTrue(captured["supports_streaming"])
             self.assertEqual(captured["thumb"], str(thumb))
-            self.assertEqual(captured["caption"], "hello")
+            self.assertEqual(captured["caption"], source_caption)
+            self.assertIsNone(captured["parse_mode"])
+            self.assertIs(captured["formatting_entities"], source_entities)
             attrs = captured["attributes"]
             fname_attrs = [a for a in attrs if isinstance(a, DocumentAttributeFilename)]
             self.assertEqual(fnames := [a.file_name for a in fname_attrs], [video.name])
@@ -795,8 +858,17 @@ class TestRevisionPipeline(unittest.TestCase):
 
     def test_telegram_order_stop_on_failure_and_resume(self):
         batch = rb.REVISION_BATCHES[0]
+        source_entities = [SimpleNamespace(offset=2, length=8)]
+        source_caption = "  Original caption\nwith formatting  "
         messages = [
-            make_media_message(10, 7, "Lecture A.mp4", size=10),
+            make_media_message(
+                10,
+                7,
+                "Lecture A.mp4",
+                size=10,
+                caption=source_caption,
+                entities=source_entities,
+            ),
             make_media_message(20, 8, "Lecture B.mp4", size=10),
             make_media_message(30, 7, "Lecture C.mp4", size=10),
         ]
@@ -830,6 +902,8 @@ class TestRevisionPipeline(unittest.TestCase):
         rc = asyncio.run(pipe.run())
         self.assertEqual(rc, 1)  # hard failure must fail the run
         self.assertEqual(tg.uploaded, [fname_a])
+        self.assertEqual(tg.upload_args[0]["caption"], source_caption)
+        self.assertIs(tg.upload_args[0]["caption_entities"], source_entities)
         self.assertEqual(tg.attempts[-1][0], fname_b)
         self.assertNotIn(fname_c, [a[0] for a in tg.attempts])
         # Later msg 30 must not have been uploaded anywhere.
@@ -1131,7 +1205,7 @@ class TestRevisionPipeline(unittest.TestCase):
             tg = FakeOnly((True, 555, True, None))
             pipe = rb.RevisionBatchesPipeline(
                 object(),
-                batches=[batch],
+                batches=rb.REVISION_BATCHES,
                 state=None,
                 enabled={"telegram": True},
                 tg_backup=tg,
@@ -1146,7 +1220,10 @@ class TestRevisionPipeline(unittest.TestCase):
             )
             rc = asyncio.run(pipe.run())
             self.assertEqual(rc, 0)
-            self.assertEqual(tg.calls, [(batch.exact_name, True)])
+            self.assertEqual(
+                tg.calls,
+                [(rb.STUTOSED_REVISION_TOPIC_NAME, True)] * len(rb.REVISION_BATCHES),
+            )
             self.assertEqual(pipe.report_rows[0]["topic_id"], 555)
             self.assertTrue(pipe.report_rows[0]["pinned"])
 

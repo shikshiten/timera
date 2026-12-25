@@ -89,9 +89,9 @@ python -B tests/test_extract_upload_pipeline.py
 
 ## L1 Revision Batches Uploader (five batches, Stutosed backup topics)
 
-`revision_batches_pipeline.py` + `.github/workflows/revision_batches.yml` upload the five restricted L1 revision batches from their source Telegram channels into the **Stutosed backup** forum (`-1005905232045`) with one pinned topic per batch using the exact combined name:
+`revision_batches_pipeline.py` + `.github/workflows/revision_batches.yml` upload the five restricted L1 revision batches from their source Telegram channels into the **Stutosed backup** forum (`-1005905232045`). All five batches share one pinned Telegram topic named `CS (GATE 2027) L-1- [CS_GATE_2027] Revision_Course_Recorded`; Byse, Vidara, and Abyss retain a separate exact folder per batch:
 
-| Batch | Stutosed topic / Byse / Vidara / Abyss folder name |
+| Batch | Byse / Vidara / Abyss folder name |
 |---|---|
 | `CS` | `CS (GATE 2027) L-1- [CS_GATE_2027] Revision_Course_Recorded` |
 | `ME` | `ME L1 ME ESE & GATE 2026 Revision Course Mechanical Engineering` |
@@ -103,6 +103,7 @@ Routing and naming:
 
 - **Video** -> Stutosed Telegram topic + **Byse** + **Vidara** + **Abyss** + **Pone.rs** (Pone.rs skips files >1 GiB and records them as `skipped`; still complete).
 - **PDF/document** -> Stutosed Telegram topic + **Internet Archive** (exact filename key) + **Pone.rs**.
+- Telegram copies preserve the source caption text and formatting entities verbatim.
 - Source files are named `{source subtopic title} - {source filename}` (sanitized), preserving exact source message order. Duplicate source names remain separate uploads.
 - Videos get an ffmpeg-generated JPEG thumbnail (`thumb=`) so Telegram previews are not black.
 - Byse/Vidara/Abyss must use the exact batch folder; folder or Abyss move failures are never silently treated as root uploads. Abyss daily quota is checked before each upload; quota-deferred files stay pending and retry on the next run.
@@ -112,6 +113,7 @@ Progress/state:
 
 1. `state/revision_state.enc.json` — Fernet-encrypted, committed back to the repo by the workflow.
 2. Telegram **Saved Messages** (`KETTER_REVISION_STATE_V1` / `revision_state.json`) for cross-run dedupe.
+3. [`reports/revision_upload_links.md`](./reports/revision_upload_links.md) — cumulative per-file Telegram, Byse, Vidara, Abyss, Archive, and Pone links; the workflow commits it after each run.
 
 Reruns upload only missing/failed destinations. Telegram upload order is protected: if a pending media item fails on Stutosed, that batch stops instead of posting later items out of order.
 
@@ -121,7 +123,7 @@ Reruns upload only missing/failed destinations. Telegram upload order is protect
 2. **Actions → Upload L1 Revision Batches → Run workflow**:
    - `batches`: `all` or comma-separated `CS, ME, CE, EE, ECE`.
    - `dry_run=true`: metadata only (no uploads/topics/state).
-   - `topics_only=true`: only create/reuse + pin the five Stutosed topics.
+   - `topics_only=true`: only create/reuse + pin the shared Stutosed topic.
    - `force=false`: dedupe on; `true` reuploads selected batches.
    - `skip_notion=true`: disable Notion sync.
    - `time_budget`: default `300` minutes; pipeline saves state and continues next run (Abyss quota resets daily).

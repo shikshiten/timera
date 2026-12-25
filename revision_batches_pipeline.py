@@ -112,6 +112,7 @@ REVISION_BATCHES: tuple[RevisionBatch, ...] = (
 )
 
 BATCH_BY_CODE = {b.code: b for b in REVISION_BATCHES}
+STUTOSED_REVISION_TOPIC_NAME = BATCH_BY_CODE["CS"].exact_name
 
 
 def _norm_batch_token(token: str) -> str:
@@ -183,7 +184,10 @@ def build_revision_caption(
     filename: str,
     size: int,
     is_video: bool,
+    source_caption: Optional[str] = None,
 ) -> str:
+    if source_caption is not None:
+        return source_caption
     kind = "Video" if is_video else "PDF/Document"
     lines = [
         f"{kind} | Batch: {batch.exact_name}",
@@ -320,6 +324,48 @@ def collect_batch_links(record: dict[str, Any], hosts: list[str]) -> dict[str, l
     return result
 
 
+def write_revision_link_log(state: dict[str, Any], path: Path) -> None:
+    hosts = ("telegram", "byse", "vidara", "abyss", "archive", "pone")
+    lines = [
+        "# L1 Revision Upload Links",
+        "",
+        "Cumulative links from the five revision batches; files remain in source order.",
+        "",
+        "| Batch | Seq | Filename | " + " | ".join(host.title() for host in hosts) + " |",
+        "|---|---:|---|---|---|---|---|---|---|",
+    ]
+    targets = state.get("targets") or {}
+    for batch in REVISION_BATCHES:
+        record = targets.get(batch_record_key(batch))
+        if not isinstance(record, dict):
+            continue
+        files = sorted(
+            (record.get("files") or {}).values(),
+            key=lambda fr: (int(fr.get("seq") or 0), int(fr.get("msg_id") or 0)),
+        )
+        for file_rec in files:
+            filename = str(file_rec.get("filename") or "").replace("|", "\\|").replace("\n", " ")
+            cells = []
+            uploads = file_rec.get("uploads") or {}
+            for host in hosts:
+                upload = uploads.get(host) or {}
+                url = str(upload.get("url") or "")
+                if upload.get("ok") and url:
+                    cells.append(f"[open](<{url}>)")
+                elif upload.get("skipped"):
+                    reason = str(upload.get("error") or "skipped").replace("|", "\\|").replace("\n", " ")
+                    cells.append(f"Skipped: {reason}")
+                else:
+                    cells.append("-")
+            lines.append(
+                f"| {batch.code} | {int(file_rec.get('seq') or 0)} | {filename} | "
+                + " | ".join(cells)
+                + " |"
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 class RevisionBatchesPipeline:
     def __init__(
         self,
@@ -436,6 +482,7 @@ class RevisionBatchesPipeline:
         caption: str,
         batch: RevisionBatch,
         topic_id: int,
+        caption_entities: Optional[list[Any]] = None,
     ) -> dict[str, Any]:
         try:
             if dest == "telegram":
@@ -444,6 +491,7 @@ class RevisionBatchesPipeline:
                 ok, backup_url, err = await self.tg_backup.upload_file(
                     path,
                     caption=caption,
+                    caption_entities=caption_entities,
                     topic_id=int(topic_id),
                     is_video=bool(file_rec.get("is_video")),
                     mime_type=file_rec.get("mime_type") or "",
@@ -628,16 +676,23 @@ class RevisionBatchesPipeline:
         t0 = time.monotonic()
         if self.topics_only:
             assert self.tg_backup is not None
-            ok, topic_id, pinned, err = await self.tg_backup.ensure_topic(batch.exact_name, pin=True)
+            ok, topic_id, pinned, err = await self.tg_backup.ensure_topic(
+                STUTOSED_REVISION_TOPIC_NAME, pin=True
+            )
             if ok:
                 logger.info(
-                    "TOPIC READY | %s | topic_id=%s | pinned=%s%s",
-                    batch.exact_name, topic_id, pinned, f" | pin_error={err}" if err else "",
+                    "SHARED TOPIC READY | batch=%s | topic=%s | topic_id=%s | pinned=%s%s",
+                    batch.code,
+                    STUTOSED_REVISION_TOPIC_NAME,
+                    topic_id,
+                    pinned,
+                    f" | pin_error={err}" if err else "",
                 )
                 self.report_rows.append(
                     {
                         "batch": batch.code,
                         "name": batch.exact_name,
+                        "topic_name": STUTOSED_REVISION_TOPIC_NAME,
                         "status": "topic_ready" if pinned else "topic_pinned_failed",
                         "topic_id": topic_id,
                         "pinned": pinned,
@@ -648,7 +703,7 @@ class RevisionBatchesPipeline:
                     self.hard_failures += 1
                     return "partial"
                 return "done"
-            logger.error("TOPIC FAILED | %s | %s", batch.exact_name, err)
+            logger.error("SHARED TOPIC FAILED | %s", err)
             self.failed_batches += 1
             self.report_rows.append(
                 {"batch": batch.code, "name": batch.exact_name, "status": "topic_failed", "error": err}
@@ -664,10 +719,12 @@ class RevisionBatchesPipeline:
         batch_skipped_before = self.skipped_files
         batch_hard_before = self.hard_failures
 
-        # 1) Create/reuse exact batch topic and pin it before uploading anything.
-        topic_ok, topic_id, pinned, topic_err = await self.tg_backup.ensure_topic(batch.exact_name, pin=True)
+        # All five batches share the CS-named topic in Stutosed backup.
+        topic_ok, topic_id, pinned, topic_err = await self.tg_backup.ensure_topic(
+            STUTOSED_REVISION_TOPIC_NAME, pin=True
+        )
         if not topic_ok or not topic_id:
-            logger.error("Stutosed topic ready nahi hua for %s: %s", batch.exact_name, topic_err)
+            logger.error("Shared Stutosed topic ready nahi hua for %s: %s", batch.code, topic_err)
             self.failed_batches += 1
             self.hard_failures += 1
             self.report_rows.append(
@@ -708,7 +765,7 @@ class RevisionBatchesPipeline:
         if pin_problem:
             record["tg_topic_pin_error"] = pin_problem
             self.hard_failures += 1
-            logger.warning("Stutosed topic pin failed for %s: %s", batch.exact_name, pin_problem)
+            logger.warning("Shared Stutosed topic pin failed for %s: %s", batch.code, pin_problem)
         else:
             record.pop("tg_topic_pin_error", None)
 
@@ -730,8 +787,8 @@ class RevisionBatchesPipeline:
             return "failed"
 
         logger.info(
-            "[%s] %d media discovered | exact folder/topic=%r | topic_id=%s pinned=%s",
-            batch.code, len(media), batch.exact_name, topic_id, pinned,
+            "[%s] %d media discovered | exact folder=%r | shared topic=%r | topic_id=%s pinned=%s",
+            batch.code, len(media), batch.exact_name, STUTOSED_REVISION_TOPIC_NAME, topic_id, pinned,
         )
 
         # 4) Initialize/refresh file records for every discovered media item.
@@ -872,11 +929,21 @@ class RevisionBatchesPipeline:
                     filename=fr["filename"],
                     size=int(fr.get("size") or actual_size),
                     is_video=bool(fr.get("is_video")),
+                    source_caption=getattr(msg, "message", None) or "",
                 )
+                caption_entities = getattr(msg, "entities", None)
 
                 async def run_dest(dest: str) -> None:
                     logger.info("[%s msg=%s] uploading [%s] %s", batch.code, msg_id, dest, fr["filename"])
-                    res = await self._upload_one(dest, path, fr, caption, batch, int(topic_id))
+                    res = await self._upload_one(
+                        dest,
+                        path,
+                        fr,
+                        caption,
+                        batch,
+                        int(topic_id),
+                        caption_entities=caption_entities,
+                    )
                     res["updated_at"] = now_iso()
                     fr.setdefault("uploads", {})[dest] = res
                     fr["updated_at"] = res["updated_at"]
@@ -1160,6 +1227,10 @@ async def run_cli(args: argparse.Namespace) -> int:
                 time_budget_minutes=float(args.time_budget_minutes),
             )
             rc = await pipeline.run()
+            write_revision_link_log(
+                state_mgr.state,
+                ROOT / "reports" / "revision_upload_links.md",
+            )
             if args.report:
                 rp = Path(args.report)
                 if not rp.is_absolute():
